@@ -240,9 +240,17 @@ class TestExitRulePredicates:
         assert check_time_squareoff(dte=0, now=datetime(2026, 7, 19, 15, 15)) is True
         assert check_time_squareoff(dte=0, now=datetime(2026, 7, 19, 15, 14)) is False
 
-    def test_time_squareoff_day_before_expiry(self):
-        assert check_time_squareoff(dte=1, now=datetime(2026, 7, 19, 15, 0)) is True
-        assert check_time_squareoff(dte=2, now=datetime(2026, 7, 19, 15, 0)) is False
+    def test_time_squareoff_day_before_expiry_positional(self):
+        assert check_time_squareoff(dte=1, now=datetime(2026, 7, 19, 15, 0),
+                                    mode="positional") is True
+        assert check_time_squareoff(dte=2, now=datetime(2026, 7, 19, 15, 0),
+                                    mode="positional") is False
+
+    def test_intraday_squares_off_regardless_of_expiry(self):
+        """A later expiry must not let an intraday position ride overnight."""
+        assert check_time_squareoff(dte=27, now=datetime(2026, 7, 19, 15, 16)) is True
+        assert check_time_squareoff(dte=27, now=datetime(2026, 7, 19, 14, 0)) is False
+        assert check_time_squareoff(dte=1, now=datetime(2026, 7, 19, 15, 16)) is True
 
     def test_compute_dte(self):
         assert compute_dte("2026-07-21", date(2026, 7, 19)) == 2

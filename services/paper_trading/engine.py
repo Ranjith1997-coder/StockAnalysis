@@ -257,7 +257,15 @@ def check_theta_decay(unrealized_pnl: float, entry_credit: float, dte: int, now:
     return 0 < dte <= POSITIONAL_THETA_DECAY_DTE
 
 
-def check_time_squareoff(dte: int, now: datetime) -> bool:
+def check_time_squareoff(dte: int, now: datetime, mode: str = "intraday") -> bool:
+    """An intraday position is squared off at 15:15 regardless of its expiry.
+
+    The old DTE-only gate let intraday trades on a later-expiry contract ride
+    overnight (2026-11-30: the SENSEX and BANKNIFTY positions survived the
+    close because their expiry was days away).
+    """
+    if mode == "intraday":
+        return now.time() >= INTRADAY_SQUAREOFF_TIME
     if dte == 0:
         return now.time() >= INTRADAY_SQUAREOFF_TIME
     return dte == POSITIONAL_SQUAREOFF_DTE and now.time() >= POSITIONAL_SQUAREOFF_TIME
@@ -279,7 +287,7 @@ def determine_exit_reason(position: PaperPosition, unrealized_pnl: float, curren
     dte = compute_dte(position.expiry, now.date())
     if check_theta_decay(unrealized_pnl, position.entry_credit, dte, now):
         return "THETA_DECAY"
-    if check_time_squareoff(dte, now):
+    if check_time_squareoff(dte, now, getattr(position, "mode", "intraday")):
         # Same 15:15 same-day gate either way; tag distinctly for the trade
         # log -- "this is expiry day" vs "this is the day before expiry".
         return "EXPIRY" if dte == 0 else "SQUARE_OFF"

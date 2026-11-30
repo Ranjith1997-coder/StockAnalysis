@@ -187,3 +187,31 @@ def test_daily_pnl_hash_matches_the_account(paper) -> None:
     pnl_hash = paper.hgetall(daily_pnl_key(account.trading_day))
     assert float(pnl_hash["realized"]) == pytest.approx(account.daily_realized_pnl)
     assert int(pnl_hash["trades_count"]) == account.daily_trades
+
+
+def test_after_hours_squares_off_stale_intraday(paper, monkeypatch):
+    """Covers service downtime at 15:15 and the old DTE-gated square-off bug."""
+    from datetime import datetime
+
+    monkeypatch.setattr(pt_main, "is_market_hours", lambda _now: False)
+    pt_main.persist_new_position(paper, _position())
+
+    closed = pt_main.square_off_stale_intraday(paper, datetime(2026, 11, 30, 15, 40))
+
+    assert closed == 1
+    assert paper.hget(POSITIONS_OPEN_KEY, "pos-1") is None
+    trade = paper.xrange(TRADES_STREAM)[0][1]
+    assert trade["exit_reason"] == "SQUARE_OFF"
+
+
+def test_after_hours_leaves_positional_positions_alone(paper):
+    from datetime import datetime
+
+    position = _position()
+    position.mode = "positional"
+    pt_main.persist_new_position(paper, position)
+
+    closed = pt_main.square_off_stale_intraday(paper, datetime(2026, 11, 30, 15, 40))
+
+    assert closed == 0
+    assert paper.hget(POSITIONS_OPEN_KEY, "pos-1") is not None

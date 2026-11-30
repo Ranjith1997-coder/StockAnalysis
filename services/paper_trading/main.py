@@ -569,6 +569,24 @@ def settle_expired_positions(redis, now: datetime) -> None:
                 apply_mtm_result(redis, result)
 
 
+def square_off_stale_intraday(redis, now: datetime) -> int:
+    """Close intraday positions left open after the session (T5 seam).
+
+    Covers service downtime at 15:15 and the DTE-gate bug: an intraday trade
+    must never be carried into the next session.
+    """
+    closed = 0
+    for position in load_open_positions(redis):
+        if position.mode != "intraday":
+            continue
+        options_live = redis.hgetall(f"data:options_live:{position.symbol}")
+        result = engine.close_position(position, "SQUARE_OFF",
+                                       now=now.timestamp(), options_live=options_live)
+        if persist_closed_position(redis, result):
+            closed += 1
+    return closed
+
+
 def mtm_once(redis, now: datetime, spot_tracker) -> int:
     """Evaluate every open position once. Returns the number evaluated (T5 seam)."""
     if not is_market_hours(now):
@@ -576,6 +594,10 @@ def mtm_once(redis, now: datetime, spot_tracker) -> int:
             settle_expired_positions(redis, now)
         except Exception as e:
             logger.error("[paper-trading] expiry settlement error: %s", e, exc_info=True)
+        try:
+            square_off_stale_intraday(redis, now)
+        except Exception as e:
+            logger.error("[paper-trading] stale square-off error: %s", e, exc_info=True)
         return 0
 
     move_pct: dict[str, float] = {}
