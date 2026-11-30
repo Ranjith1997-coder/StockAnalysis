@@ -132,6 +132,11 @@ def risk_limits(r: RunResult) -> tuple[bool, str]:
         position = PaperPosition.from_json(raw["json"])
         per_symbol[position.symbol] = per_symbol.get(position.symbol, 0) + 1
         max_loss = compute_max_loss(position)
+        if max_loss is not None and max_loss <= 0:
+            return False, (
+                f"{position.symbol}: credit exceeds structural width "
+                f"(max_loss {max_loss:.0f}) — non-executable quotes"
+            )
         if max_loss is not None:
             total_loss += max_loss
     if len(r.open_positions) > MAX_OPEN_POSITIONS:

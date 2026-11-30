@@ -20,8 +20,9 @@ signals:
   - at: "09:45"
     symbol: NIFTY
     strategy: IRON_CONDOR
-    put_wall_strike: 25350
-    call_wall_strike: 25650
+    # walls derived from the ATM at signal time (drift moves it ~85 points by
+    # 09:45; a fixed 25650 call wall would equal the new ATM and be rejected)
+
 oracles: [no_errors, subs_within_cap, chain_follows_spot, capture_coverage,
           entry_gates, exits_valid, legs_priced_from_market,
           pnl_reconciles, risk_limits,

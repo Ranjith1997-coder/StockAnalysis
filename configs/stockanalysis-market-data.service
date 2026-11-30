@@ -17,7 +17,7 @@ RestartSec=10
 StandardOutput=journal
 StandardError=journal
 CPUQuota=40%
-MemoryMax=400M
+MemoryMax=1G
 
 [Install]
 WantedBy=multi-user.target

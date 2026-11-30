@@ -454,3 +454,74 @@ class TestPopGate:
         assert position is not None
         shorts = {leg.strike for leg in position.legs if leg.side == "SELL"}
         assert shorts == {expected_put, expected_call}
+
+
+class TestExecutablePricing:
+    def test_sells_hit_the_bid_and_buys_lift_the_ask(self):
+        from services.paper_trading.strategy_builder import get_fill_price
+
+        tick = {"bid": 100.0, "ask": 102.0, "ltp": 101.0}
+        assert get_fill_price(tick, "SELL") == 100.0
+        assert get_fill_price(tick, "BUY") == 102.0
+
+    def test_falls_back_to_ltp_plus_slippage_when_no_quote(self):
+        from services.paper_trading.strategy_builder import apply_slippage, get_fill_price
+
+        tick = {"ltp": 100.0}
+        assert get_fill_price(tick, "SELL") == apply_slippage(100.0, "SELL")
+        assert get_fill_price(tick, "BUY") == apply_slippage(100.0, "BUY")
+
+
+class TestItmCreditSpreadGuard:
+    def test_bullish_put_spread_above_atm_is_rejected(self):
+        signal = EntrySignal(strategy="CREDIT_SPREAD", symbol="NIFTY",
+                             direction="BULLISH", sr_level=25_500.0)
+        assert select_strikes(signal, strike_gap=50.0, atm_strike=25_000.0) == []
+
+    def test_bearish_call_spread_below_atm_is_rejected(self):
+        signal = EntrySignal(strategy="CREDIT_SPREAD", symbol="NIFTY",
+                             direction="BEARISH", sr_level=24_500.0)
+        assert select_strikes(signal, strike_gap=50.0, atm_strike=25_000.0) == []
+
+    def test_otm_put_spread_is_kept(self):
+        signal = EntrySignal(strategy="CREDIT_SPREAD", symbol="NIFTY",
+                             direction="BULLISH", sr_level=24_000.0)
+        legs = select_strikes(signal, strike_gap=50.0, atm_strike=25_000.0)
+        assert {leg.side for leg in legs} == {"SELL", "BUY"}
+
+    def test_condor_walls_must_straddle_atm(self):
+        signal = EntrySignal(strategy="IRON_CONDOR", symbol="NIFTY",
+                             put_wall_strike=25_200.0, call_wall_strike=25_500.0)
+        assert select_strikes(signal, strike_gap=50.0, atm_strike=25_000.0) == []
+
+
+class TestPhantomCreditGuard:
+    @patch("services.paper_trading.strategy_builder.time.time", return_value=1000.0)
+    def test_credit_above_structural_width_is_rejected(self, _mock_time):
+        """Two stale legs once produced a 754-pt credit on a 200-pt spread."""
+        ticks = {
+            "24000.0_PE": {"ltp": 900.0, "iv": 18.0},
+            "23900.0_PE": {"ltp": 50.0, "iv": 18.0},
+        }
+        full_chain_keys = [f"{s}.0_PE" for s in range(23_800, 24_100, 50)]
+        redis = MagicMock()
+
+        def hget(key, field=None):
+            if key.startswith("data:sensibull:"):
+                return json.dumps({"per_expiry_map": {"2026-12-29": {}}})
+            if key.startswith("data:options_agg:"):
+                return "24500.0"
+            if key.startswith("data:options_live:"):
+                return json.dumps(ticks[field]) if field in ticks else None
+            return None
+
+        redis.hget.side_effect = hget
+        redis.hgetall.return_value = {k: "{}" for k in full_chain_keys}
+
+        signal = EntrySignal(strategy="CREDIT_SPREAD", symbol="NIFTY",
+                             direction="BULLISH", sr_level=24_000.0)
+        span = SpanCalculator(_nifty_instruments())
+        with patch.object(span, "calculate_margin", return_value=20_000.0):
+            position = build_position(signal, redis, span, PaperAccount(capital=1_000_000.0))
+
+        assert position is None

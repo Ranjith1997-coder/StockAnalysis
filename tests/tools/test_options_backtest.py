@@ -202,8 +202,7 @@ class TestLiveVsReplay:
 
         spec = {
             "at": "09:45", "symbol": "NIFTY", "strategy": "IRON_CONDOR",
-            "put_wall_strike": 25350.0, "call_wall_strike": 25650.0,
-            "source": "SCRIPTED",
+            "source": "SCRIPTED",     # walls derived from the ATM at signal time
         }
         config = BacktestConfig(root=capture_root, date=scenario.date.isoformat(),
                                 symbols=("NIFTY",), signals=(spec,),

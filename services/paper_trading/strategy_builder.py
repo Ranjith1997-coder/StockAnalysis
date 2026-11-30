@@ -91,6 +91,14 @@ def select_strikes(signal: EntrySignal, strike_gap: float,
     if strategy in ("IRON_CONDOR", "STRANGLE"):
         if signal.put_wall_strike is None or signal.call_wall_strike is None:
             return []
+        if atm_strike is not None:
+            if signal.put_wall_strike >= atm_strike or signal.call_wall_strike <= atm_strike:
+                logger.warning(
+                    "[strategy_builder] %s rejected: condor walls %s/%s are not "
+                    "around ATM %s", signal.symbol, signal.put_wall_strike,
+                    signal.call_wall_strike, atm_strike,
+                )
+                return []
         legs = [
             PlannedLeg(signal.put_wall_strike, "PE", "SELL"),
             PlannedLeg(signal.call_wall_strike, "CE", "SELL"),
@@ -102,6 +110,21 @@ def select_strikes(signal: EntrySignal, strike_gap: float,
 
     if strategy == "CREDIT_SPREAD":
         if signal.sr_level is not None:
+            # Selling a put below spot / a call above spot is the whole point of
+            # a credit spread. A PINN fair-value strike can be deep ITM, which
+            # sold intrinsic for a fraction of what expiry would cost.
+            if (atm_strike is not None
+                    and signal.direction == "BULLISH" and signal.sr_level >= atm_strike):
+                logger.warning(
+                    "[strategy_builder] %s rejected: BULLISH credit spread at "
+                    "%s is not below ATM %s", signal.symbol, signal.sr_level, atm_strike)
+                return []
+            if (atm_strike is not None
+                    and signal.direction == "BEARISH" and signal.sr_level <= atm_strike):
+                logger.warning(
+                    "[strategy_builder] %s rejected: BEARISH credit spread at "
+                    "%s is not above ATM %s", signal.symbol, signal.sr_level, atm_strike)
+                return []
             # Any signal with sr_level set (SKEW_FADE_SETUP or PINN_MISPRICING)
             # uses the specific strike as the short leg.
             if signal.direction == "BULLISH":
@@ -148,6 +171,26 @@ def select_strikes(signal: EntrySignal, strike_gap: float,
 def get_ltp(tick: dict) -> Optional[float]:
     ltp = float(tick.get("ltp", 0) or 0)
     return ltp if ltp > 0 else None
+
+
+def get_fill_price(tick: dict, side: str) -> Optional[float]:
+    """Executable price: sell at bid, buy at ask.
+
+    Using last-traded prices for both legs manufactures phantom credits when
+    the two legs last traded minutes apart (2026-11-30: a 200-point spread was
+    "sold" for 754 because both deep-ITM legs carried stale LTPs).
+    """
+    key = "bid" if side == "SELL" else "ask"
+    try:
+        quote = float(tick.get(key, 0) or 0)
+    except (TypeError, ValueError):
+        quote = 0.0
+    if quote > 0:
+        return quote
+    ltp = get_ltp(tick)
+    if ltp is None:
+        return None
+    return apply_slippage(ltp, side)
 
 
 def has_valid_greeks(tick: dict) -> bool:
@@ -308,17 +351,16 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
             logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — illiquid strike "
                         f"{planned.strike}{planned.option_type}")
             return None
-        ltp = get_ltp(tick)
-        if ltp is None:
-            logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — LTP=0 at "
+        fill = get_fill_price(tick, planned.side)
+        if fill is None:
+            logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — no price at "
                         f"{planned.strike}{planned.option_type}")
             return None
         if planned.side == "SELL" and not has_valid_greeks(tick):
             logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — no greeks (iv) at "
                         f"{planned.strike}{planned.option_type}")
             return None
-        fill_price = apply_slippage(ltp, planned.side)
-        filled_legs.append(FilledLeg(planned.strike, planned.option_type, planned.side, fill_price))
+        filled_legs.append(FilledLeg(planned.strike, planned.option_type, planned.side, fill))
 
     lot_size = span_calculator.get_lot_size(symbol, expiry)
     if not lot_size:
@@ -360,7 +402,7 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         for leg in filled_legs
     ]
 
-    return PaperPosition(
+    position = PaperPosition(
         position_id=str(uuid.uuid4()),
         symbol=symbol,
         strategy=signal.strategy,
@@ -378,3 +420,18 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         signal_context=signal.signal_context,
         exchange_charges_pct=exchange_pct,
     )
+
+    # Last line of defence: a defined-risk structure can never collect more
+    # credit than its maximum payoff. That indicates non-executable quotes
+    # (stale legs) or an ITM short, and must not reach the ledger.
+    from services.paper_trading import engine
+    max_loss = engine.compute_max_loss(position)
+    if max_loss is not None and max_loss <= 0:
+        logger.warning(
+            "[strategy_builder] %s %s rejected: credit ₹%.0f exceeds structural "
+            "width (max_loss ₹%.0f) — quotes are not executable",
+            symbol, signal.strategy, entry_credit, max_loss,
+        )
+        return None
+
+    return position

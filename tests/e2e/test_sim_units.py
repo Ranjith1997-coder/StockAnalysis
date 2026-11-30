@@ -389,3 +389,16 @@ class TestLogCaptureReachesServiceLoggers:
         finally:
             capture.detach()
         assert any(r["level"] == "ERROR" and "boom x" in r["msg"] for r in capture.records)
+
+
+class TestPhantomCreditOracle:
+    def test_negative_max_loss_fails_risk_limits(self):
+        import dataclasses
+
+        position = dataclasses.replace(_position(), entry_credit=10_000.0)
+        ok, detail = ORACLES["risk_limits"](_result(
+            open_positions=[{"position_id": "p1", "json": position.to_json()}],
+            account={"capital": "1000000.0", "realized_pnl": "0"},
+        ))
+        assert not ok
+        assert "structural width" in detail

@@ -5,7 +5,6 @@ from lib.logging_util import get_logger
 logger = get_logger("analyser")
 import common.shared as shared
 from collections import namedtuple
-import pandas as pd
 import numpy as np
 
 
@@ -190,6 +189,33 @@ class OIChainAnalyser(BaseAnalyzer):
     # ──────────────────────────────────────────────────────────────────────────
     # Helpers
     # ──────────────────────────────────────────────────────────────────────────
+    OI_FIELDS = ("call_oi", "put_oi", "prev_call_oi", "prev_put_oi")
+
+    @classmethod
+    def _clean_per_strike(cls, per_strike_data) -> dict:
+        """Coerce null OI fields to 0 and drop rows without any OI.
+
+        Sensibull returns null call_oi/put_oi for some stock chains (seen
+        2026-11-30 at 09:20); the analysers do arithmetic on these values and
+        raised TypeError for ~30 minutes until the fetch filled in.
+        """
+        cleaned: dict = {}
+        for strike, data in (per_strike_data or {}).items():
+            if not isinstance(data, dict):
+                continue
+            row = dict(data)
+            usable = False
+            for field in cls.OI_FIELDS:
+                value = row.get(field)
+                try:
+                    row[field] = int(value) if value is not None else 0
+                except (TypeError, ValueError):
+                    row[field] = 0
+                usable = usable or bool(row[field])
+            if usable:
+                cleaned[strike] = row
+        return cleaned
+
     @staticmethod
     def _get_oi_chain_data(stock: Stock):
         """
@@ -200,8 +226,9 @@ class OIChainAnalyser(BaseAnalyzer):
         if not oi_chain:
             return None, None
         
-        per_strike_data = oi_chain.get("per_strike_data")
-        if not per_strike_data or len(per_strike_data) == 0:
+        per_strike_data = OIChainAnalyser._clean_per_strike(
+            oi_chain.get("per_strike_data"))
+        if not per_strike_data:
             return None, None
         
         meta = {
@@ -229,7 +256,20 @@ class OIChainAnalyser(BaseAnalyzer):
         history = stock.sensibull_ctx.get("oi_chain_history", [])
         if len(history) < min_snapshots:
             return None
-        return history
+        cleaned = []
+        for snapshot in history:
+            if not isinstance(snapshot, dict):
+                continue
+            snapshot = dict(snapshot)
+            if "per_strike_data" in snapshot:
+                snapshot["per_strike_data"] = OIChainAnalyser._clean_per_strike(
+                    snapshot["per_strike_data"])
+            for field in ("total_call_oi", "total_put_oi",
+                          "total_call_oi_change", "total_put_oi_change"):
+                if snapshot.get(field) is None:
+                    snapshot[field] = 0
+            cleaned.append(snapshot)
+        return cleaned
 
     @staticmethod
     def _find_max_oi_strike(per_strike_data, oi_key):
@@ -240,7 +280,7 @@ class OIChainAnalyser(BaseAnalyzer):
         max_oi = 0
         max_strike = None
         for strike_str, data in per_strike_data.items():
-            oi = data.get(oi_key, 0)
+            oi = data.get(oi_key) or 0
             if oi > max_oi:
                 max_oi = oi
                 max_strike = float(strike_str)
@@ -686,9 +726,9 @@ class OIChainAnalyser(BaseAnalyzer):
                 key_strikes_str = ", ".join([f"{s[0]:.0f}(+{s[1]:,.0f})" for s in top_strikes])
                 if call_put_ratio == float('inf'):
                     if total_put_oi_change < 0:
-                        ratio_str = f"call writing + put unwinding"
+                        ratio_str = "call writing + put unwinding"
                     else:
-                        ratio_str = f"pure call writing (no put activity)"
+                        ratio_str = "pure call writing (no put activity)"
                 else:
                     ratio_str = f"{call_put_ratio:.1f}x call writing"
                 signal = (f"ABNORMAL {ratio_str}. "
@@ -719,9 +759,9 @@ class OIChainAnalyser(BaseAnalyzer):
                 key_strikes_str = ", ".join([f"{s[0]:.0f}(+{s[1]:,.0f})" for s in top_strikes])
                 if put_call_ratio == float('inf'):
                     if total_call_oi_change < 0:
-                        ratio_str = f"put writing + call unwinding"
+                        ratio_str = "put writing + call unwinding"
                     else:
-                        ratio_str = f"pure put writing (no call activity)"
+                        ratio_str = "pure put writing (no call activity)"
                 else:
                     ratio_str = f"{put_call_ratio:.1f}x put writing"
                 signal = (f"ABNORMAL {ratio_str}. "
@@ -1097,7 +1137,6 @@ class OIChainAnalyser(BaseAnalyzer):
             
             call_shift = None
             if call_weighted_avg is not None:
-                call_dist_pct = ((call_weighted_avg - current_ltp) / current_ltp) * 100
                 if call_weighted_avg < current_ltp * (1 - center_thresh):
                     call_shift = "BELOW_PRICE"  # Calls written significantly below CMP → very bearish
                 elif call_weighted_avg < current_ltp * (1 + center_thresh):
@@ -1107,7 +1146,6 @@ class OIChainAnalyser(BaseAnalyzer):
             
             put_shift = None
             if put_weighted_avg is not None:
-                put_dist_pct = ((put_weighted_avg - current_ltp) / current_ltp) * 100
                 if put_weighted_avg > current_ltp * (1 + center_thresh):
                     put_shift = "ABOVE_PRICE"  # Puts written significantly above CMP → very bullish
                 elif put_weighted_avg > current_ltp * (1 - center_thresh):
@@ -1721,8 +1759,8 @@ class OIChainAnalyser(BaseAnalyzer):
                 )
                 return False
 
-            first_call = call_ois[0];  last_call = call_ois[-1]
-            first_put  = put_ois[0];   last_put  = put_ois[-1]
+            first_call, last_call = call_ois[0], call_ois[-1]
+            first_put, last_put = put_ois[0], put_ois[-1]
             first_fut  = fut_ois[0]  if fut_ois  else None
             last_fut   = fut_ois[-1] if fut_ois  else None
             first_pcr  = pcrs[0]     if pcrs     else None
@@ -2110,7 +2148,6 @@ class OIChainAnalyser(BaseAnalyzer):
             )
             
             # Extract time series from history
-            timestamps = [s["timestamp"] for s in history]
             call_ois = [s.get("total_call_oi", 0) for s in history]
             put_ois = [s.get("total_put_oi", 0) for s in history]
             pcrs = [s.get("pcr") for s in history]
@@ -2153,7 +2190,6 @@ class OIChainAnalyser(BaseAnalyzer):
             recent_n = min(5, len(call_ois))
             recent_call_ois = call_ois[-recent_n:]
             recent_put_ois = put_ois[-recent_n:]
-            recent_pcrs = pcrs[-recent_n:]
             
             # Monotonic check (allowing 1 deviation)
             def is_mostly_rising(values, tolerance=1):
@@ -2168,8 +2204,6 @@ class OIChainAnalyser(BaseAnalyzer):
             call_falling = is_mostly_falling(recent_call_ois)
             put_rising = is_mostly_rising(recent_put_ois)
             put_falling = is_mostly_falling(recent_put_ois)
-            pcr_rising = is_mostly_rising(recent_pcrs)
-            pcr_falling = is_mostly_falling(recent_pcrs)
             
             OITrend = namedtuple("OITrend", [
                 "call_oi_trend", "put_oi_trend", "pcr_trend",

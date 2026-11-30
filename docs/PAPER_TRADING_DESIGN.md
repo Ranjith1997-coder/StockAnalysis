@@ -1104,3 +1104,22 @@ Tasks 8-14 from the original plan (collector, model, loss, training, inference, 
 8. **Resource check**: `systemctl status stockanalysis-paper-trading` — confirm < 150M RAM, 0 restarts, no errors in journalctl
 9. **Stale data**: Disconnect market-data WS mid-day → verify MTM engine skips cycles and logs warnings (no false exits)
 10. **Crash recovery**: Kill paper-trading service mid-position → restart → verify all open positions reload from Redis and MTM resumes
+
+
+## Executable pricing and structural guard (2026-11-30)
+
+Fills are taken at the **bid for sells and the ask for buys**; LTP is only a
+fallback (with the existing slippage model) when a quote is missing. Using
+last-traded prices for both legs manufactured a phantom credit when the legs
+last traded minutes apart: a 200-point BANKNIFTY spread was "sold" for 754
+because both deep-ITM legs carried stale LTPs.
+
+Two guards were added after that incident:
+
+1. **OTM sanity in `select_strikes`**: a condor's walls must straddle the ATM,
+   and a credit spread's short put must be below / short call above the ATM.
+   A PINN fair-value strike can be deep ITM; it is now rejected.
+2. **Credit vs structural width in `build_position`**: for any defined-risk
+   structure, `max_loss <= 0` means the credit exceeds the maximum payoff,
+   which cannot be executable. The position is rejected and logged, and the
+   E2E `risk_limits` oracle treats a negative max loss as a failure.

@@ -254,3 +254,45 @@ class TestSrShiftBranches:
         shift = s.analysis["NEUTRAL"]["OI_SR_SHIFT"]
         assert shift.range_narrowing is False
         assert "widening" in shift.signal.lower()
+
+
+class TestNullOiHardening:
+    """Sensibull returns null OI fields for some stock chains (2026-11-30)."""
+
+    def test_clean_per_strike_coerces_nulls_and_strings(self):
+        from services.analysis_engine.analyser.OIChainAnalyser import OIChainAnalyser
+
+        cleaned = OIChainAnalyser._clean_per_strike({
+            "25000": {"call_oi": None, "put_oi": "1200", "prev_call_oi": "bad",
+                      "prev_put_oi": 500},
+            "25050": {"call_oi": None, "put_oi": None,
+                      "prev_call_oi": None, "prev_put_oi": None},
+        })
+
+        assert cleaned["25000"]["call_oi"] == 0
+        assert cleaned["25000"]["put_oi"] == 1200
+        assert cleaned["25000"]["prev_call_oi"] == 0
+        assert "25050" not in cleaned        # no usable OI -> dropped
+
+    def test_analysers_do_not_raise_on_null_oi(self):
+        from services.analysis_engine.analyser.OIChainAnalyser import OIChainAnalyser
+
+        strikes = {
+            f"{strike}.0": {"call_oi": None, "put_oi": None,
+                            "prev_call_oi": None, "prev_put_oi": None}
+            for strike in GRID
+        }
+        with patch("common.shared.app_ctx", _positional_ctx()):
+            a = OIChainAnalyser()
+            a.reset_constants()
+            s = make_stock()
+            s.ltp = 20_000.0
+            s.sensibull_ctx = make_sensibull_ctx()
+            s.sensibull_ctx["oi_chain"] = {
+                "per_strike_data": strikes, "current_ltp": 20_000.0,
+                "prev_ltp": 19_950.0, "expiry": "2026-12-03",
+            }
+
+            assert a.analyse_oi_support_resistance(s) is False
+            assert a.analyse_oi_wall(s) is False
+            assert a.analyse_oi_shift(s) is False
