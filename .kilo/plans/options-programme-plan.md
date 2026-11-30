@@ -203,6 +203,18 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-11-30 — Full-data day. Automation ran unattended (Sun/Mon timers);
+  Block 2 live (IV_CONTEXT, VIX_REGIME, TERM_STRUCTURE, EXPECTED_MOVE,
+  POP_LADDER on all indices); futures captured (15,492 rows/symbol).
+  **Incident:** paper sold a BANKNIFTY 66,800/66,600 put spread for a 754-pt
+  credit (spot 64,039, max payoff 200) from stale LTP fills + a deep-ITM PINN
+  strike; today's +₹15,962 was not real. Fixed: bid/ask fills, OTM guards,
+  credit-vs-width guard, E2E oracle, plus a mode-aware intraday square-off
+  (two positions had survived the close on the DTE gate). market-data was
+  OOM-restarting every ~18 min at 400 MB; cap raised to 1 GB live (0 restarts
+  since). Capture today is partial (10:57 onward) because of those restarts.
+  Fixed-code replay of the captured window: 186 cycles, 3 condors, 0 wins,
+  −₹3,955, no phantom; the day is excluded from measurement (contaminated).
 - 2026-11-26 — Deployed `8974140` (Block 2, futures, stale-Sensibull gate,
   smoke fixes). Smoke 28/28. First real backtest on the captured day
   (2026-11-26, 3 indices): 228 analysis cycles, 123 signals, 2 entries,
