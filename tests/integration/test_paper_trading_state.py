@@ -28,7 +28,7 @@ from services.paper_trading.models import (
 pytestmark = pytest.mark.integration
 
 MARGIN = 120_000.0
-CREDIT = 12_000.0
+CREDIT = 4_000.0   # width 100 x 75 = 7,500 -> positive max loss
 PNL = 3_500.0
 
 
@@ -215,3 +215,22 @@ def test_after_hours_leaves_positional_positions_alone(paper):
 
     assert closed == 0
     assert paper.hget(POSITIONS_OPEN_KEY, "pos-1") is not None
+
+
+def test_invalid_structure_is_closed(paper):
+    """credit > structural width = non-executable quotes; must not stay open."""
+    from datetime import datetime
+
+    valid = _position("valid")
+    pt_main.persist_new_position(paper, valid)
+    invalid = _position("invalid")
+    invalid.entry_credit = 10_000.0          # width 7,500 -> max_loss < 0
+    pt_main.persist_new_position(paper, invalid)
+
+    closed = pt_main.close_invalid_structures(paper, datetime(2026, 11, 30, 17, 0))
+
+    assert closed == 1
+    assert paper.hget(POSITIONS_OPEN_KEY, "valid") is not None
+    assert paper.hget(POSITIONS_OPEN_KEY, "invalid") is None
+    reasons = {fields["exit_reason"] for _id, fields in paper.xrange(TRADES_STREAM)}
+    assert "INVALID_STRUCTURE" in reasons

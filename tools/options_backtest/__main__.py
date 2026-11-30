@@ -11,6 +11,7 @@ import json
 import sys
 from pathlib import Path
 
+from .data_quality import CONTAMINATED_DAYS, coverage
 from .loader import MissingCaptureError, available_days
 from .outcomes import summarize
 from .report import format_table, write_json
@@ -26,6 +27,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--symbols", help="comma separated (default: every symbol on that date)")
     parser.add_argument("--signals", help="JSON file with scripted signals (optional)")
     parser.add_argument("--json", dest="json_path", help="write the full report here")
+    parser.add_argument("--allow-contaminated", action="store_true",
+                        help="replay a day marked contaminated (debugging only)")
     parser.add_argument("--capital", type=float, default=1_000_000.0)
     parser.add_argument("--margin", type=float, default=60_000.0,
                         help="fixed SPAN margin per lot (external API is not used)")
@@ -52,6 +55,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"no capture for {missing} on {date}", file=sys.stderr)
         return 1
 
+    contamination = CONTAMINATED_DAYS.get(date)
+    if contamination and not args.allow_contaminated:
+        print(
+            f"{date} is marked contaminated: {contamination}\n"
+            "Refusing to produce a report. Use --allow-contaminated only for "
+            "debugging; do not feed it into hit-rate statistics.",
+            file=sys.stderr,
+        )
+        return 4
+
     signals = ()
     if args.signals:
         signals = tuple(json.loads(Path(args.signals).read_text()))
@@ -67,13 +80,22 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     rows = summarize(result.outcomes)
+    snapshot_counts = {
+        symbol: len(day.snapshots()) for symbol, day in result.days.items()
+    }
+    completeness = coverage(snapshot_counts)
+    if contamination:
+        print(f"!! {date} is CONTAMINATED: {contamination}")
+    if completeness["partial"]:
+        print(f"!! partial capture: {completeness['per_symbol']} of a full session")
     print(f"\n{date}  symbols={','.join(symbols)}  "
           f"analysis_cycles={result.analysis_cycles} "
           f"failures={result.analysis_failures}\n")
     print(format_table(rows))
 
     if args.json_path:
-        write_json(Path(args.json_path), date=date, result=result, rows=rows)
+        write_json(Path(args.json_path), date=date, result=result, rows=rows,
+                   contaminated=contamination, completeness=completeness)
         print(f"\nreport: {args.json_path}")
 
     if result.analysis_cycles == 0:

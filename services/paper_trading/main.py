@@ -569,6 +569,31 @@ def settle_expired_positions(redis, now: datetime) -> None:
                 apply_mtm_result(redis, result)
 
 
+def close_invalid_structures(redis, now: datetime) -> int:
+    """Close any position whose credit exceeds its structural maximum payoff.
+
+    Such a position can only come from non-executable quotes (stale legs) or
+    a mispriced model strike; entry guards now prevent it, and this sweep
+    removes anything that slipped in before they existed.
+    """
+    closed = 0
+    for position in load_open_positions(redis):
+        max_loss = engine.compute_max_loss(position)
+        if max_loss is None or max_loss > 0:
+            continue
+        options_live = redis.hgetall(f"data:options_live:{position.symbol}")
+        result = engine.close_position(position, "INVALID_STRUCTURE",
+                                       now=now.timestamp(), options_live=options_live)
+        if persist_closed_position(redis, result):
+            closed += 1
+            logger.error(
+                "[paper-trading] Closed INVALID_STRUCTURE %s %s: credit %.0f > "
+                "structural width (max_loss %.0f)",
+                position.symbol, position.strategy, position.entry_credit, max_loss,
+            )
+    return closed
+
+
 def square_off_stale_intraday(redis, now: datetime) -> int:
     """Close intraday positions left open after the session (T5 seam).
 
@@ -595,10 +620,19 @@ def mtm_once(redis, now: datetime, spot_tracker) -> int:
         except Exception as e:
             logger.error("[paper-trading] expiry settlement error: %s", e, exc_info=True)
         try:
+            close_invalid_structures(redis, now)
+        except Exception as e:
+            logger.error("[paper-trading] invalid-structure sweep error: %s", e, exc_info=True)
+        try:
             square_off_stale_intraday(redis, now)
         except Exception as e:
             logger.error("[paper-trading] stale square-off error: %s", e, exc_info=True)
         return 0
+
+    try:
+        close_invalid_structures(redis, now)
+    except Exception as e:
+        logger.error("[paper-trading] invalid-structure sweep error: %s", e, exc_info=True)
 
     move_pct: dict[str, float] = {}
     total_unrealized = 0.0

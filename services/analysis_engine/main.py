@@ -150,7 +150,7 @@ def main():
             try:
                 job_fields = {k: v for k, v in fields.items()}
                 result = process_job(redis, orchestrator, job_fields)
-                redis.xadd(constant.ANALYSIS_RESULTS_STREAM, result, maxlen=500)
+                redis.xadd(constant.ANALYSIS_RESULTS_STREAM, result, maxlen=5000)
             except Exception as e:
                 logger.exception(f"[analysis-engine] Error processing job {msg_id}: {e}")
                 redis.xadd(constant.ANALYSIS_RESULTS_STREAM, {

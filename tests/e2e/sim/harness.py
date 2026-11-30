@@ -274,7 +274,7 @@ class Harness:
                 self._errors.append(f"analysis {symbol}: {exc}")
                 continue
             self._analysis_results.append(result)
-            self.redis.xadd(constant.ANALYSIS_RESULTS_STREAM, result, maxlen=500)
+            self.redis.xadd(constant.ANALYSIS_RESULTS_STREAM, result, maxlen=5000)
             try:
                 pt_main.process_analysis_fields(self.redis, result)
                 pt_main.drain_signal_queues(self.redis, self.span)

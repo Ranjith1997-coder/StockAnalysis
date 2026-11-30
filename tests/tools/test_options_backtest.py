@@ -322,3 +322,40 @@ class TestCycleScheduling:
 
         # ~20 minutes of data at 5-minute cycles -> 4-5 cycles, not 0-1
         assert 4 <= result.analysis_cycles <= 6
+
+
+class TestContaminatedDay:
+    def _fixture(self, tmp_path):
+        base = datetime(2026, 11, 24, 9, 25)
+        write_day(tmp_path, [(base, 25_000.0, ladder())])
+
+    def test_refused_without_allow(self, tmp_path, monkeypatch, capsys):
+        import tools.options_backtest.__main__ as cli
+
+        monkeypatch.setattr(cli, "CONTAMINATED_DAYS", {DATE: "phantom trade"})
+        self._fixture(tmp_path)
+
+        assert cli.main(["--root", str(tmp_path), "--date", DATE]) == 4
+        assert "contaminated" in capsys.readouterr().err
+
+    def test_allowed_for_debug_and_flagged_in_report(self, tmp_path, monkeypatch):
+        import tools.options_backtest.__main__ as cli
+
+        monkeypatch.setattr(cli, "CONTAMINATED_DAYS", {DATE: "phantom trade"})
+        self._fixture(tmp_path)
+        out = tmp_path / "report.json"
+
+        code = cli.main(["--root", str(tmp_path), "--date", DATE,
+                         "--allow-contaminated", "--json", str(out)])
+
+        assert code == 0
+        payload = json.loads(out.read_text())
+        assert payload["contaminated"] == "phantom trade"
+        assert payload["capture_completeness"]["partial"] is True
+
+    def test_full_day_capture_is_not_partial(self):
+        from tools.options_backtest.data_quality import coverage
+
+        result = coverage({"NIFTY": 748, "BANKNIFTY": 748})
+        assert result["partial"] is False
+        assert result["worst"] == 1.0

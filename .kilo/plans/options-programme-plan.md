@@ -203,6 +203,12 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-11-30 (evening) — Backtester refuses contaminated days
+  (`tools/options_backtest/data_quality.py`; 2026-11-30 listed) and reports
+  capture completeness. Paper trading closes any open position with
+  `max_loss <= 0` as INVALID_STRUCTURE (startup, after-hours and every MTM
+  pass). `analysis:results` maxlen raised 500 -> 5000 so a day's counters are
+  recoverable from Redis. Full suite 2,615; E2E 9 scenarios.
 - 2026-11-30 — Full-data day. Automation ran unattended (Sun/Mon timers);
   Block 2 live (IV_CONTEXT, VIX_REGIME, TERM_STRUCTURE, EXPECTED_MOVE,
   POP_LADDER on all indices); futures captured (15,492 rows/symbol).
