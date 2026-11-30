@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from services.paper_trading import main as pt_main
 from tests.e2e.sim.config import load_scenarios
 from tests.e2e.sim.harness import Harness
 from tests.e2e.sim.oracles import evaluate
@@ -61,6 +62,13 @@ def test_scenario(name, fake_redis, tmp_path) -> None:
 
 def _run_one(scenario, fake_redis, tmp_path) -> None:
     name = scenario.name
+    # Multi-seed runs share one fakeredis fixture; a previous day's positions,
+    # cooldowns and account state would block the next seed's entries.
+    fake_redis._client.flushall()
+    while not pt_main.entry_queue.empty():
+        pt_main.entry_queue.get_nowait()
+    while not pt_main.exit_queue.empty():
+        pt_main.exit_queue.get_nowait()
     harness = Harness(scenario, fake_redis, capture_root=tmp_path / "options_history")
 
     result = harness.run()

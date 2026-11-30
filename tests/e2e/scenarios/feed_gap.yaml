@@ -20,13 +20,9 @@ signals:
   - at: "09:50"
     symbol: NIFTY
     strategy: IRON_CONDOR
-    put_wall_strike: 25350
-    call_wall_strike: 25650
   - at: "10:10"
     symbol: NIFTY
     strategy: IRON_CONDOR
-    put_wall_strike: 25350
-    call_wall_strike: 25650
     expect_entry: false
 oracles: [no_errors, subs_within_cap, chain_follows_spot, capture_coverage,
           entry_gates, exits_valid, legs_priced_from_market,
