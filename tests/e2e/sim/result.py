@@ -24,6 +24,7 @@ class RunResult:
     daily_pnl: dict = field(default_factory=dict)
     open_positions: list[dict] = field(default_factory=list)
     heartbeat_keys: list[str] = field(default_factory=list)
+    rejections: dict[str, int] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     pricing_issues: list[dict] = field(default_factory=list)
     heartbeat_violations: list[str] = field(default_factory=list)

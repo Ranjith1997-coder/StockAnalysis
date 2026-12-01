@@ -234,3 +234,44 @@ def test_invalid_structure_is_closed(paper):
     assert paper.hget(POSITIONS_OPEN_KEY, "invalid") is None
     reasons = {fields["exit_reason"] for _id, fields in paper.xrange(TRADES_STREAM)}
     assert "INVALID_STRUCTURE" in reasons
+
+
+def test_blocked_entries_are_attributed(paper, monkeypatch):
+    """Every rejection leaves an INFO record and a daily counter."""
+    from datetime import datetime
+
+    from services.paper_trading.signal_router import EntrySignal
+
+    monkeypatch.setattr(pt_main, "is_trading_day", lambda _d: True)
+    monkeypatch.setattr(pt_main, "ENTRY_WINDOW_START", __import__("datetime").time(0, 0))
+    monkeypatch.setattr(pt_main, "ENTRY_WINDOW_END", __import__("datetime").time(23, 59))
+    signal = EntrySignal(strategy="IRON_CONDOR", symbol="NIFTY",
+                         put_wall_strike=25_350.0, call_wall_strike=25_650.0)
+
+    # no options_agg and no sensibull -> the gate rejects with stale_options_agg
+    pt_main._handle_entry_signal(paper, None, signal)
+
+    counts = pt_main.get_rejection_counts(paper, datetime.now().date().isoformat())
+    assert counts.get("NIFTY:IRON_CONDOR:stale_options_agg") == 1
+
+
+def test_duplicate_position_is_attributed(paper, monkeypatch):
+    from datetime import datetime, time as dtime
+
+    from services.paper_trading.signal_router import EntrySignal
+
+    monkeypatch.setattr(pt_main, "is_trading_day", lambda _d: True)
+    monkeypatch.setattr(pt_main, "ENTRY_WINDOW_START", dtime(0, 0))
+    monkeypatch.setattr(pt_main, "ENTRY_WINDOW_END", dtime(23, 59))
+    position = _position()
+    pt_main.persist_new_position(paper, position)
+    # Give the gate a fresh aggregate; only the duplicate filter should fire
+    paper.hset("data:options_agg:NIFTY", mapping={"last_updated": str(datetime.now().timestamp())})
+    paper.hset("data:sensibull:NIFTY", mapping={"last_fetch_time": datetime.now().isoformat()})
+
+    signal = EntrySignal(strategy="CREDIT_SPREAD", symbol="NIFTY",
+                         direction="BEARISH", sr_level=25_200.0)
+    pt_main._handle_entry_signal(paper, None, signal)
+
+    counts = pt_main.get_rejection_counts(paper, datetime.now().date().isoformat())
+    assert counts.get("NIFTY:CREDIT_SPREAD:duplicate_position") == 1

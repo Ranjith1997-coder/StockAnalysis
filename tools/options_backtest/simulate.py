@@ -228,11 +228,13 @@ class Backtester:
             self._record_blocked(signal, now, reason)
             return
 
+        rejection: list[str] = []
         position = build_position(
-            signal, redis, self._span, self._account, mode="intraday", now=now
+            signal, redis, self._span, self._account, mode="intraday", now=now,
+            rejection_reason=rejection,
         )
         if position is None:
-            self._record_blocked(signal, now, "no_position")
+            self._record_blocked(signal, now, rejection[0] if rejection else "no_position")
             return
 
         self._open.append(position)

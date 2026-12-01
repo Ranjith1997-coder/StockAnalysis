@@ -470,10 +470,40 @@ def check_entry_gate(redis, symbol: str, now: "datetime | None" = None) -> str:
     return ""
 
 
+def record_entry_rejection(redis, signal, reason: str, now=None) -> None:
+    """Make every blocked entry attributable (log + daily counter).
+
+    The 2026-12-01 replay-vs-live gap could not be explained because rejections
+    were DEBUG-only. Counters live in one hash per day for easy querying:
+        HGETALL paper:rejections:<YYYY-MM-DD>  ->  symbol:strategy:reason
+    """
+    now = now or datetime.now()
+    key = f"paper:rejections:{now.date().isoformat()}"
+    field = f"{signal.symbol}:{signal.strategy}:{reason}"
+    try:
+        redis.hincrby(key, field, 1)
+        redis.expire(key, 7 * 86400)
+    except Exception as e:          # never let bookkeeping block trading
+        logger.debug("[paper-trading] rejection counter failed: %s", e)
+    logger.info(
+        "entry_rejected symbol=%s strategy=%s source=%s reason=%s",
+        signal.symbol, signal.strategy, signal.signal_source, reason,
+    )
+
+
+def get_rejection_counts(redis, day: str) -> dict[str, int]:
+    raw = redis.hgetall(f"paper:rejections:{day}") or {}
+    return {
+        field: int(value)
+        for field, value in raw.items()
+        if str(value).lstrip("-").isdigit()
+    }
+
+
 def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None:
     gate_reason = check_entry_gate(redis, signal.symbol)
     if gate_reason:
-        logger.debug("[paper-trading] Entry rejected for %s/%s: %s", signal.symbol, signal.strategy, gate_reason)
+        record_entry_rejection(redis, signal, gate_reason)
         return
 
     account = get_account(redis)
@@ -482,7 +512,7 @@ def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None
     passed, reason = check_entry_filters(signal, redis, account, open_positions,
                                          max_positions=int(_runtime_config.get("max_positions", MAX_POSITIONS)))
     if not passed:
-        logger.debug("[paper-trading] Entry rejected for %s/%s: %s", signal.symbol, signal.strategy, reason)
+        record_entry_rejection(redis, signal, reason)
         return
 
     # ── PINN confirmation (design doc 9.3, only for non-PINN-sourced
@@ -491,6 +521,7 @@ def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None
         pinn_z = get_pinn_confirmation(redis, signal)
         if pinn_z is not None:
             if pinn_z < PINN_CONFIRM_SUPPRESS_THRESHOLD:
+                record_entry_rejection(redis, signal, "pinn_suppressed")
                 logger.info("[paper-trading] %s %s suppressed by PINN (z=%.2f < %.1f)",
                             signal.symbol, signal.strategy, pinn_z, PINN_CONFIRM_SUPPRESS_THRESHOLD)
                 return
@@ -506,15 +537,17 @@ def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None
     # defaults to "intraday" for CONFLUENCE signals, which can only ever
     # fire during market hours anyway (LIVE/INTRADAY layers don't exist
     # outside 09:15-15:30).
+    rejection: list[str] = []
     position = build_position(signal, redis, span_calculator, account, mode=signal.mode,
-                              risk_scale=float(_runtime_config.get("risk_scale", 1.0)))
+                              risk_scale=float(_runtime_config.get("risk_scale", 1.0)),
+                              rejection_reason=rejection)
     if position is None:
+        record_entry_rejection(redis, signal, rejection[0] if rejection else "no_position")
         return
     with _state_lock:
         # Re-read: margin may have moved while SPAN was being called.
         if portfolio_margin_exceeded(get_account(redis), new_margin=position.margin_blocked):
-            logger.debug("[paper-trading] Entry rejected for %s/%s: portfolio_margin_exceeded_with_new "
-                         "(new=₹%.0f)", signal.symbol, signal.strategy, position.margin_blocked)
+            record_entry_rejection(redis, signal, "portfolio_margin_exceeded_with_new")
             return
         persist_new_position(redis, position)
 

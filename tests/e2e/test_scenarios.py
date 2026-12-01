@@ -74,6 +74,12 @@ def _run_one(scenario, fake_redis, tmp_path) -> None:
     result = harness.run()
     outcomes = evaluate(scenario.oracles, result)
 
+    # Every signal the scenario expected to be rejected must be attributed.
+    if any(not attempt["expected"] for attempt in result.signal_attempts):
+        assert result.rejections, (
+            "expected rejections were not recorded in paper:rejections"
+        )
+
     if any(not ok for _n, ok, _d in outcomes):
         artifact = _write_artifact(name, scenario.seed, result, outcomes)
         pytest.fail(

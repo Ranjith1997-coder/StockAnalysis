@@ -71,6 +71,9 @@ class RedisProxy:
     def delete(self, *names: str) -> int:
         return self._client.delete(*names)
 
+    def hincrby(self, name: str, key: str, amount: int = 1) -> int:
+        return self._client.hincrby(name, key, amount)
+
     def expire(self, name: str, seconds: int) -> bool:
         return self._client.expire(name, seconds)
 

@@ -525,3 +525,55 @@ class TestPhantomCreditGuard:
             position = build_position(signal, redis, span, PaperAccount(capital=1_000_000.0))
 
         assert position is None
+
+
+class TestRejectionReasons:
+    def _build(self, ticks, *, expiry="2026-07-21", signal=None, agg="24500.0",
+               chain_keys=None, sensibull_empty=False):
+        from unittest.mock import MagicMock
+
+        redis = MagicMock()
+        def hget(key, field=None):
+            if key.startswith("data:sensibull:"):
+                if sensibull_empty:
+                    return "{}"
+                return json.dumps({"per_expiry_map": {expiry: {}}})
+            if key.startswith("data:options_agg:"):
+                return agg
+            if key.startswith("data:options_live:"):
+                return json.dumps(ticks[field]) if field in ticks else None
+            return None
+        redis.hget.side_effect = hget
+        keys = chain_keys if chain_keys is not None else list(ticks)
+        redis.hgetall.return_value = {k: "{}" for k in keys}
+        span = SpanCalculator(_nifty_instruments())
+        reason: list[str] = []
+        with patch.object(span, "calculate_margin", return_value=20_000.0):
+            position = build_position(
+                signal or EntrySignal(strategy="IRON_CONDOR", symbol="NIFTY",
+                                      put_wall_strike=24_000.0, call_wall_strike=25_000.0),
+                redis, span, PaperAccount(capital=1_000_000.0),
+                rejection_reason=reason,
+            )
+        return position, reason
+
+    def test_missing_expiry_reports_no_expiry(self):
+        position, reason = self._build({}, sensibull_empty=True)
+        assert position is None and reason == ["no_expiry"]
+
+    def test_missing_tick_reports_illiquid_strike(self):
+        ticks = {"24000.0_PE": {"ltp": 80, "iv": 18},
+                 "25000.0_CE": {"ltp": 80, "iv": 18}}
+        position, reason = self._build(ticks)
+        assert position is None and reason == ["illiquid_strike"]
+
+    def test_credit_above_width_reports_the_guard(self):
+        # gap 100 (pinned by the 23,900 key); wing at sr_level - 2*gap = 23,800
+        # width 100 x 65 = 6,500; a 900/5 spread credits ~895 x 65 = 58k
+        ticks = {"24000.0_PE": {"ltp": 900, "iv": 18},
+                 "23800.0_PE": {"ltp": 5, "iv": 18}}
+        chain_keys = ["24000.0_PE", "23900.0_PE", "23800.0_PE"]
+        signal = EntrySignal(strategy="CREDIT_SPREAD", symbol="NIFTY",
+                             direction="BULLISH", sr_level=24_000.0)
+        position, reason = self._build(ticks, signal=signal, chain_keys=chain_keys)
+        assert position is None and reason == ["credit_exceeds_width"]

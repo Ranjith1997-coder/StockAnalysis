@@ -172,6 +172,7 @@ class Harness:
         self._heartbeat_keys: set[str] = set()
         self._errors: list[str] = []
         self._pricing_issues: list[dict] = []
+        self._rejection_snapshot: dict[str, int] = {}
         self._heartbeat_violations: list[str] = []
         self._capture_calls = {"chain": 0, "futures": 0, "index": 0}
         self._faults_seen: set[int] = set()
@@ -211,6 +212,16 @@ class Harness:
 
                     self._fire_scripted_signals(elapsed, now, state)
                     self._sync_state(now)
+                # Snapshot TTL'd keys inside the frozen clock: fakeredis
+                # computes expiry against it, so they vanish once it returns
+                # to the wall clock.
+                self._rejection_snapshot = {
+                    field: int(value)
+                    for field, value in self.redis.hgetall(
+                        f"paper:rejections:{scenario.date.isoformat()}"
+                    ).items()
+                    if str(value).lstrip("-").isdigit()
+                }
             finally:
                 self.recorder._flush_all()
                 self.logs.detach()
@@ -468,6 +479,7 @@ class Harness:
                 {"position_id": p.position_id, "json": p.to_json()} for p in positions
             ],
             heartbeat_keys=sorted(self._heartbeat_keys),
+            rejections=self._rejection_snapshot,
             errors=self._errors,
             pricing_issues=self._pricing_issues[:50],
             heartbeat_violations=self._heartbeat_violations[:50],

@@ -290,24 +290,31 @@ def _min_pop_from_env() -> float:
 def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
                     account: PaperAccount, mode: str = "intraday",
                     risk_scale: float = 1.0, now: Optional[datetime] = None,
-                    min_pop: Optional[float] = None) -> Optional[PaperPosition]:
+                    min_pop: Optional[float] = None,
+                    rejection_reason: Optional[list[str]] = None) -> Optional[PaperPosition]:
     """Run the full strike-selection -> SPAN -> sizing pipeline for one signal.
 
     Returns None (with a logged reason) if the signal can't produce a valid,
     fundable position -- this function assumes entry_router's account-level
-    filters already passed.
+    filters already passed. ``rejection_reason`` (a one-element list) receives a
+    machine-readable code so callers can attribute every blocked signal.
     """
+    def _reject(code: str):
+        if rejection_reason is not None:
+            rejection_reason.append(code)
+        return None
+
     symbol = signal.symbol
     now = now or datetime.now()
 
     expiry = resolve_expiry(signal, mode, redis, now.date())
     if not expiry:
         logger.warning(f"[strategy_builder] No expiry available for {symbol}")
-        return None
+        return _reject("no_expiry")
     if expiry == now.date().isoformat() and now.time() >= EXPIRY_DAY_ENTRY_CUTOFF:
         logger.debug(f"[strategy_builder] {symbol} | SOURCE expiry={expiry} — expiry day after "
                      f"{EXPIRY_DAY_ENTRY_CUTOFF:%H:%M}, no new entries")
-        return None
+        return _reject("expiry_cutoff")
 
     strike_gap = fetch_strike_gap(symbol, redis)
     atm_strike = fetch_atm_strike(symbol, redis)
@@ -342,7 +349,7 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
     planned_legs = select_strikes(signal, strike_gap, atm_strike)
     if not planned_legs:
         logger.warning(f"[strategy_builder] No strikes selected for {symbol}/{signal.strategy}")
-        return None
+        return _reject("no_strikes")
 
     filled_legs: list[FilledLeg] = []
     for planned in planned_legs:
@@ -350,22 +357,22 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         if tick is None:
             logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — illiquid strike "
                         f"{planned.strike}{planned.option_type}")
-            return None
+            return _reject("illiquid_strike")
         fill = get_fill_price(tick, planned.side)
         if fill is None:
             logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — no price at "
                         f"{planned.strike}{planned.option_type}")
-            return None
+            return _reject("no_price")
         if planned.side == "SELL" and not has_valid_greeks(tick):
             logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — no greeks (iv) at "
                         f"{planned.strike}{planned.option_type}")
-            return None
+            return _reject("no_greeks")
         filled_legs.append(FilledLeg(planned.strike, planned.option_type, planned.side, fill))
 
     lot_size = span_calculator.get_lot_size(symbol, expiry)
     if not lot_size:
         logger.warning(f"[strategy_builder] No lot size available for {symbol}/{expiry}")
-        return None
+        return _reject("no_lot_size")
 
     scrip = span_calculator.get_scrip(symbol, expiry) or ""
 
@@ -377,7 +384,7 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
     margin_per_lot = span_calculator.calculate_margin(span_legs)
     if margin_per_lot is None:
         logger.warning(f"[strategy_builder] SPAN margin unavailable for {symbol}/{signal.strategy} — skipping")
-        return None
+        return _reject("span_unavailable")
 
     risk_pct = RISK_PCT.get(signal.strategy, 0.05) * risk_scale
     lots = compute_lots(account.capital, margin_per_lot, risk_pct)
@@ -388,7 +395,7 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
     if lots == 0:
         logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — "
                     f"insufficient capital/margin headroom (₹{margin_per_lot:.0f}/lot)")
-        return None
+        return _reject("insufficient_capital")
 
     qty = lot_size * lots
     exchange_pct = exchange_charges_pct_for(symbol)
@@ -432,6 +439,6 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
             "width (max_loss ₹%.0f) — quotes are not executable",
             symbol, signal.strategy, entry_credit, max_loss,
         )
-        return None
+        return _reject("credit_exceeds_width")
 
     return position
