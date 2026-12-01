@@ -296,3 +296,43 @@ class TestNullOiHardening:
             assert a.analyse_oi_support_resistance(s) is False
             assert a.analyse_oi_wall(s) is False
             assert a.analyse_oi_shift(s) is False
+
+
+class TestNullTotals:
+    def test_meta_totals_are_zero_not_none(self):
+        from services.analysis_engine.analyser.OIChainAnalyser import OIChainAnalyser
+
+        s = make_stock()
+        s.ltp = 20_000.0
+        s.sensibull_ctx = make_sensibull_ctx()
+        s.sensibull_ctx["oi_chain"] = {
+            "per_strike_data": {"20000.0": {"call_oi": 100, "put_oi": 200,
+                                            "prev_call_oi": 90, "prev_put_oi": 180}},
+            "current_ltp": 20_000.0, "prev_ltp": 19_950.0,
+            "total_call_oi": None, "total_put_oi": None,
+            "total_call_oi_change": None, "total_put_oi_change": None,
+            "expiry": "2026-12-03",
+        }
+
+        per_strike, meta = OIChainAnalyser._get_oi_chain_data(s)
+        assert per_strike
+        for field in ("total_call_oi", "total_put_oi",
+                      "total_call_oi_change", "total_put_oi_change"):
+            assert meta[field] == 0
+
+    def test_buildup_does_not_raise_on_null_changes(self):
+        from services.analysis_engine.analyser.OIChainAnalyser import OIChainAnalyser
+
+        s = make_stock()
+        s.ltp = 20_000.0
+        s.sensibull_ctx = make_sensibull_ctx()
+        s.sensibull_ctx["oi_chain"] = {
+            "per_strike_data": {"20000.0": {"call_oi": 100, "put_oi": 200,
+                                            "prev_call_oi": 90, "prev_put_oi": 180}},
+            "current_ltp": 20_000.0, "total_call_oi_change": None,
+            "total_put_oi_change": None, "expiry": "2026-12-03",
+        }
+        with patch("common.shared.app_ctx", _positional_ctx()):
+            a = OIChainAnalyser()
+            a.reset_constants()
+            assert a.analyse_oi_buildup(s) is False

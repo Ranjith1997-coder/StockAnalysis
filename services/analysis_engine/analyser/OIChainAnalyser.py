@@ -231,15 +231,23 @@ class OIChainAnalyser(BaseAnalyzer):
         if not per_strike_data:
             return None, None
         
+        def _num(value):
+            """Sensibull sends null for unknown totals; formatting/arithmetic
+            on None raised TypeError every cycle (2026-12-01: 816 errors)."""
+            try:
+                return int(value) if value is not None else 0
+            except (TypeError, ValueError):
+                return 0
+
         meta = {
             "current_ltp": oi_chain.get("current_ltp"),
             "prev_ltp": oi_chain.get("prev_ltp"),
             "atm_strike": oi_chain.get("atm_strike"),
             "pcr": oi_chain.get("pcr"),
-            "total_call_oi": oi_chain.get("total_call_oi", 0),
-            "total_put_oi": oi_chain.get("total_put_oi", 0),
-            "total_call_oi_change": oi_chain.get("total_call_oi_change", 0),
-            "total_put_oi_change": oi_chain.get("total_put_oi_change", 0),
+            "total_call_oi": _num(oi_chain.get("total_call_oi")),
+            "total_put_oi": _num(oi_chain.get("total_put_oi")),
+            "total_call_oi_change": _num(oi_chain.get("total_call_oi_change")),
+            "total_put_oi_change": _num(oi_chain.get("total_put_oi_change")),
             "expiry": oi_chain.get("expiry"),
         }
         
