@@ -29,6 +29,7 @@ from .analyser.GEXAnalyser import GEXAnalyser
 from .analyser.PanicModeAnalyser import PanicModeAnalyser
 from .analyser.OptionSellerCompositeAnalyser import OptionSellerCompositeAnalyser
 from .analyser.VolatilityContextAnalyser import VolatilityContextAnalyser
+from services.analysis_engine.result_recorder import get_recorder
 from services.analysis_engine.worker import process_job
 from services.common.redis_proxy import RedisProxy
 from services.common.version import BUILD_LABEL, GIT_COMMIT, GIT_DIRTY
@@ -151,16 +152,19 @@ def main():
                 job_fields = {k: v for k, v in fields.items()}
                 result = process_job(redis, orchestrator, job_fields)
                 redis.xadd(constant.ANALYSIS_RESULTS_STREAM, result, maxlen=5000)
+                get_recorder().record(result)
             except Exception as e:
                 logger.exception(f"[analysis-engine] Error processing job {msg_id}: {e}")
-                redis.xadd(constant.ANALYSIS_RESULTS_STREAM, {
+                error_result = {
                     "job_id": fields.get("job_id", ""),
                     "cycle_id": fields.get("cycle_id", ""),
                     "symbol": fields.get("symbol", ""),
                     "result": "ERROR",
                     "error": str(e),
                     "timestamp": str(time.time()),
-                }, maxlen=500)
+                }
+                redis.xadd(constant.ANALYSIS_RESULTS_STREAM, error_result, maxlen=500)
+                get_recorder().record(error_result)
             finally:
                 try:
                     redis.xack(constant.ANALYSIS_JOBS_STREAM, constant.ANALYSIS_JOBS_GROUP, msg_id)

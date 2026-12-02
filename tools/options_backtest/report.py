@@ -32,11 +32,13 @@ def format_table(rows: list[StrategyRow]) -> str:
 
 
 def write_json(path: Path, *, date: str, result, rows: list[StrategyRow],
-               contaminated: str | None = None, completeness: dict | None = None) -> None:
+               contaminated: str | None = None, completeness: dict | None = None,
+               signal_source: str | None = None) -> None:
     payload = {
         "date": date,
         "contaminated": contaminated,
         "capture_completeness": completeness,
+        "signal_source": signal_source or getattr(result, "signal_source", None),
         "analysis_cycles": result.analysis_cycles,
         "analysis_failures": result.analysis_failures,
         "summary": [

@@ -42,6 +42,8 @@ from services.paper_trading.signal_router import (
 )
 from services.paper_trading.strategy_builder import build_position
 
+from .analysis import analysis_available, load_results, result_time
+from .loader import MissingCaptureError
 from .context import ReplayContext
 from .loader import DayData, load_day
 from .outcomes import SignalOutcome
@@ -94,6 +96,8 @@ class BacktestConfig:
     margin_per_lot: float = 60_000.0
     analysis_interval: int = 300
     lot_sizes: dict[str, int] = field(default_factory=dict)
+    signal_source: str = "auto"          # auto | recorded | recompute
+    analysis_root: Path = Path("data/analysis_history")
 
 
 @dataclass
@@ -101,6 +105,7 @@ class BacktestResult:
     outcomes: list[SignalOutcome]
     analysis_cycles: int = 0
     analysis_failures: int = 0
+    signal_source: str = "recompute"
     days: dict[str, DayData] = field(default_factory=dict)
 
 
@@ -126,6 +131,19 @@ class Backtester:
         days = {symbol: load_day(self._config.root, self._config.date, symbol)
                 for symbol in self._config.symbols}
 
+        source = self._config.signal_source
+        if source == "auto":
+            source = ("recorded" if analysis_available(
+                self._config.analysis_root, self._config.date)
+                else "recompute")
+        if source == "recorded" and not analysis_available(
+                self._config.analysis_root, self._config.date):
+            raise MissingCaptureError(
+                f"no recorded analysis results under {self._config.analysis_root} "
+                f"for {self._config.date}; use --signal-source recompute"
+            )
+        self._signal_source = source
+
         previous_bus = getattr(shared.app_ctx, "signal_bus", None)
         shared.app_ctx.signal_bus = None
         original_gate = pt_main.is_trading_day
@@ -141,6 +159,7 @@ class Backtester:
             outcomes=self._outcomes,
             analysis_cycles=self._cycles,
             analysis_failures=self._failures,
+            signal_source=self._signal_source,
             days=days,
         )
 
@@ -157,6 +176,11 @@ class Backtester:
         # Capture timestamps jitter by ~1 s, so `elapsed % interval == 0` almost
         # never matches; schedule cycles monotonically instead.
         next_cycle = 0
+        pending = []
+        if self._signal_source == "recorded":
+            pending = [(result_time(row), row) for row in
+                       load_results(self._config.analysis_root,
+                                    self._config.date, symbol)]
 
         for snapshot in snapshots:
             with time_machine.travel(_local_instant(snapshot.ts), tick=False):
@@ -170,7 +194,11 @@ class Backtester:
 
                 self._mark(redis, symbol, snapshot.ts)
 
-                if is_cycle:
+                if self._signal_source == "recorded":
+                    while pending and pending[0][0] <= snapshot.ts:
+                        _, recorded = pending.pop(0)
+                        self._apply_result(redis, recorded, snapshot.ts)
+                elif is_cycle:
                     self._analysis_cycle(redis, symbol, snapshot.ts)
 
                 for index, spec in enumerate(scripted):
@@ -199,14 +227,18 @@ class Backtester:
             self._failures += 1
             logger.warning("[backtest] analysis %s failed: %s", symbol, exc)
             return
+        self._apply_result(redis, result, now)
+
+    def _apply_result(self, redis: ReplayRedis, result: dict, now: datetime) -> None:
         self._cycles += 1
-        if result.get("result") != "SUCCESS":
+        if str(result.get("result", "")).upper() != "SUCCESS":
             return
         try:
             entries, exits = parse_analysis_result(result)
         except Exception as exc:          # noqa: BLE001
             self._failures += 1
-            logger.warning("[backtest] could not parse %s result: %s", symbol, exc)
+            logger.warning("[backtest] could not parse %s result: %s",
+                           result.get("symbol", "?"), exc)
             return
         for exit_signal in exits:
             self._apply_exit_signal(redis, exit_signal, now)

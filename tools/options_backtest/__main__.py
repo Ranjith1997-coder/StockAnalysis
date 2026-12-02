@@ -29,6 +29,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", dest="json_path", help="write the full report here")
     parser.add_argument("--allow-contaminated", action="store_true",
                         help="replay a day marked contaminated (debugging only)")
+    parser.add_argument("--signal-source", default="auto",
+                        choices=("auto", "recorded", "recompute"),
+                        help="recorded results (exact live signals) or recompute")
+    parser.add_argument("--analysis-root", default="data/analysis_history",
+                        help="recorded analysis results root")
     parser.add_argument("--capital", type=float, default=1_000_000.0)
     parser.add_argument("--margin", type=float, default=60_000.0,
                         help="fixed SPAN margin per lot (external API is not used)")
@@ -72,6 +77,8 @@ def main(argv: list[str] | None = None) -> int:
     config = BacktestConfig(
         root=root, date=date, symbols=tuple(symbols), signals=signals,
         capital=args.capital, margin_per_lot=args.margin,
+        signal_source=args.signal_source,
+        analysis_root=Path(args.analysis_root),
     )
     try:
         result = Backtester(config).run()
@@ -89,13 +96,15 @@ def main(argv: list[str] | None = None) -> int:
     if completeness["partial"]:
         print(f"!! partial capture: {completeness['per_symbol']} of a full session")
     print(f"\n{date}  symbols={','.join(symbols)}  "
+          f"signals={result.signal_source}  "
           f"analysis_cycles={result.analysis_cycles} "
           f"failures={result.analysis_failures}\n")
     print(format_table(rows))
 
     if args.json_path:
         write_json(Path(args.json_path), date=date, result=result, rows=rows,
-                   contaminated=contamination, completeness=completeness)
+                   contaminated=contamination, completeness=completeness,
+                   signal_source=result.signal_source)
         print(f"\nreport: {args.json_path}")
 
     if result.analysis_cycles == 0:

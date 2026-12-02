@@ -91,3 +91,27 @@ analysers saw), so replay sees the same chain. It does **not** store:
   last unrealised P&L.
 - **avg MFE / MAE** — best and worst unrealised P&L while the trade was open;
   use MAE to judge whether stops are too tight.
+
+
+## Exact-signal replay (M2 Step 2)
+
+The analysis engine records every result to
+`data/analysis_history/{SYMBOL}/{DATE}/{HHMMSS}.parquet` (zstd, 30-day
+retention, manifest under `eod/`). Disable with `ANALYSIS_CAPTURE_ROOT=`.
+
+```bash
+# exact signals the live system produced; trades still use captured pricing
+make backtest ARGS="--date 2026-12-03 --signal-source recorded"
+
+# counterfactual: re-run the analysers on captured inputs
+make backtest ARGS="--date 2026-12-03 --signal-source recompute"
+
+# default: recorded when history exists, else recompute
+make backtest ARGS="--date 2026-12-03"
+```
+
+Recorded mode feeds each stored payload to the real `parse_analysis_result`,
+so the signal set (and the block reasons) match the live session exactly.
+Differences that remain are fills/exit timing, which the report exposes per
+trade. This is the mode to use for attribution; recompute is for experiments
+and must never be compared to live P&L directly.

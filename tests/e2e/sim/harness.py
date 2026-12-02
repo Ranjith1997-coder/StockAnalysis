@@ -144,7 +144,8 @@ def build_orchestrator() -> AnalyserOrchestrator:
 
 
 class Harness:
-    def __init__(self, scenario: Scenario, redis, capture_root: Path | None = None) -> None:
+    def __init__(self, scenario: Scenario, redis, capture_root: Path | None = None,
+                 analysis_root: Path | None = None) -> None:
         self.scenario = scenario
         self.redis = redis
         self._temp_dirs: list[Path] = []
@@ -165,6 +166,12 @@ class Harness:
         self.orchestrator = build_orchestrator()
         self.telegram = _TelegramStub()
         self.logs = _LogCapture()
+        self._analysis_recorder = None
+        if analysis_root is not None:
+            from services.analysis_engine.result_recorder import ResultRecorder
+            self._analysis_recorder = ResultRecorder(
+                root=str(analysis_root), flush_interval=3600
+            )
 
         self._last_spot: dict[str, float] = {}
         self._open_ids: set[str] = set()
@@ -224,6 +231,8 @@ class Harness:
                 }
             finally:
                 self.recorder._flush_all()
+                if self._analysis_recorder is not None:
+                    self._analysis_recorder.stop()
                 self.logs.detach()
                 for directory in self._temp_dirs:
                     shutil.rmtree(directory, ignore_errors=True)
@@ -286,6 +295,8 @@ class Harness:
                 continue
             self._analysis_results.append(result)
             self.redis.xadd(constant.ANALYSIS_RESULTS_STREAM, result, maxlen=5000)
+            if self._analysis_recorder is not None:
+                self._analysis_recorder.record(result)
             try:
                 pt_main.process_analysis_fields(self.redis, result)
                 pt_main.drain_signal_queues(self.redis, self.span)
