@@ -203,6 +203,15 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-02 (evening) — Live-vs-replay gap, Step 1+2 done. Entry
+  rejections are attributed (`entry_rejected` + `paper:rejections:<date>`),
+  which found the PINN ITM bug (invalid skew-fade strikes; fixed with an OTM
+  filter). Analysis results are now recorded
+  (`data/analysis_history/{SYMBOL}/{DATE}/*.parquet`, 30-day retention) and
+  the backtester replays them with `--signal-source recorded` (auto prefers
+  recorded). Attribution is now exact; recompute remains the counterfactual
+  mode. Next: validate on a full live day (2026-12-03), then Step 3
+  (record raw Sensibull payloads) and Block 3's liquidity gate.
 - 2026-11-30 (evening) — Backtester refuses contaminated days
   (`tools/options_backtest/data_quality.py`; 2026-11-30 listed) and reports
   capture completeness. Paper trading closes any open position with
