@@ -247,8 +247,13 @@ def check_signal_thresholds(
     pe_results = [r for r in results if r.strike_data.option_type == "PE"]
     atm_result = min(results, key=lambda r: abs(r.strike_data.k))
 
-    ce_max = max(ce_results, key=lambda r: r.z) if ce_results else None
-    pe_max = max(pe_results, key=lambda r: r.z) if pe_results else None
+    # Only OTM strikes can be sold as credit spreads. Without this filter the
+    # highest z-score could be a deep-ITM contract (2026-12-02: BANKNIFTY
+    # BEARISH at 61,900 with spot 63,500 -> rejected by the OTM guard, 7x).
+    otm_ce = [r for r in ce_results if r.strike_data.k > 0]
+    otm_pe = [r for r in pe_results if r.strike_data.k < 0]
+    ce_max = max(otm_ce, key=lambda r: r.z) if otm_ce else None
+    pe_max = max(otm_pe, key=lambda r: r.z) if otm_pe else None
 
     if ce_max and ce_max.z > SKEW_FADE_Z_THRESHOLD:
         fair_iv = _fair_iv(ce_max, tau)

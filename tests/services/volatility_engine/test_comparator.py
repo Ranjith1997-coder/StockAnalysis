@@ -165,3 +165,52 @@ class TestCheckSignalThresholds:
 
     def test_empty_results_returns_no_signals(self):
         assert check_signal_thresholds("NIFTY", [], 0.02, "2026-09-01", datetime(2026, 8, 25)) == []
+
+
+class TestOnlyOtmStrikesCanSignal:
+    """A sell-only structure must never pick an ITM strike (2026-12-02)."""
+
+    def _itm_ce(self, tau):
+        # k < 0 -> CE below forward = in the money
+        return _eval_result(k=-0.02, option_type="CE", live_sigma=0.40, tau=tau,
+                            fair_w=0.0002, uncertainty=0.0001)
+
+    def test_itm_call_is_not_a_skew_fade_candidate(self):
+        tau = 0.02
+        now = datetime(2026, 12, 2, 10, 0, 0)
+        itm = self._itm_ce(tau)
+        otm_weak = _eval_result(k=0.02, option_type="CE", live_sigma=0.121, tau=tau,
+                                fair_w=0.12 ** 2 * tau, uncertainty=1e6)
+        pe = _eval_result(k=-0.02, option_type="PE", live_sigma=0.10, tau=tau,
+                          fair_w=0.0002, uncertainty=0.01)
+
+        signals = check_signal_thresholds("NIFTY", [itm, otm_weak, pe], tau, "2026-12-03", now)
+
+        assert [s for s in signals if s.overpriced_type == "CE"] == []
+
+    def test_itm_put_is_not_a_skew_fade_candidate(self):
+        tau = 0.02
+        now = datetime(2026, 12, 2, 10, 0, 0)
+        itm = _eval_result(k=0.02, option_type="PE", live_sigma=0.40, tau=tau,
+                           fair_w=0.0002, uncertainty=0.0001)
+        otm_weak = _eval_result(k=-0.02, option_type="PE", live_sigma=0.10, tau=tau,
+                                fair_w=0.0002, uncertainty=1e6)
+
+        signals = check_signal_thresholds("NIFTY", [itm, otm_weak], tau, "2026-12-03", now)
+
+        assert [s for s in signals if s.overpriced_type == "PE"] == []
+
+    def test_range_bound_uses_otm_walls_only(self):
+        tau = 0.02
+        now = datetime(2026, 12, 2, 10, 0, 0)
+        # Both extremes are deep ITM (CE below F, PE above F) but overpriced.
+        itm_ce = _eval_result(k=-0.02, option_type="CE", live_sigma=0.40, tau=tau,
+                              fair_w=0.0002, uncertainty=0.0001)
+        itm_pe = _eval_result(k=0.02, option_type="PE", live_sigma=0.40, tau=tau,
+                              fair_w=0.0002, uncertainty=0.0001)
+        atm = _eval_result(k=0.001, option_type="CE", live_sigma=0.10, tau=tau,
+                           fair_w=0.0002, uncertainty=1.0)
+
+        signals = check_signal_thresholds("NIFTY", [itm_ce, itm_pe, atm], tau, "2026-12-03", now)
+
+        assert [s for s in signals if s.signal_type == "RANGE_BOUND_SETUP"] == []
