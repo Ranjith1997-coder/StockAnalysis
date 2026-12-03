@@ -80,6 +80,12 @@ def parse_analysis_result(fields: dict) -> tuple[list[EntrySignal], list[ExitSig
     entries: list[EntrySignal] = []
     exits: list[ExitSignal] = []
 
+    # Paper trades indices only. Stocks produce ~16k results/day; without this
+    # every one became a stale_options_agg rejection (2026-12-03).
+    symbol = fields.get("symbol", "")
+    if symbol not in LIVE_OPTIONS_INDICES:
+        return entries, exits
+
     trend_found = fields.get("trend_found", "false").lower() == "true"
     if not trend_found and not fields.get("PRIORITY_OVERRIDE"):
         return entries, exits
@@ -90,7 +96,6 @@ def parse_analysis_result(fields: dict) -> tuple[list[EntrySignal], list[ExitSig
         logger.warning("[signal_router] Malformed analysis_json for %s", fields.get("symbol"))
         return entries, exits
 
-    symbol = fields.get("symbol", "")
     # worker.py now echoes the job's mode back onto every analysis:results
     # message (services/analysis_engine/worker.py:_result_dict) -- this is
     # the only reliable way to know whether a composite setup came from an

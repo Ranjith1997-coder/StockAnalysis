@@ -415,3 +415,22 @@ class TestPinnConfirmationRangeBound:
 
     def test_no_zscores_fails_open(self):
         assert get_pinn_confirmation(self._redis({}), self._signal()) is None
+
+
+class TestIndexOnlyFilter:
+    def test_stock_symbols_are_ignored(self):
+        """Paper is index-only; stock results must never become signals."""
+        analysis = {
+            "NEUTRAL": {
+                "RANGE_BOUND_SETUP": {
+                    "strategy": "IRON_CONDOR", "put_wall_strike": 2400.0,
+                    "call_wall_strike": 2600.0, "direction": "NEUTRAL",
+                }
+            }
+        }
+        entries, exits = parse_analysis_result(_fields(
+            symbol="TCS", analysis_json=json.dumps(analysis),
+            priority_override="RANGE_BOUND_SETUP",
+        ))
+        assert entries == [] and exits == []
+

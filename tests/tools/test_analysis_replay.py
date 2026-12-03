@@ -49,7 +49,7 @@ class TestRecorder:
     def test_records_flushes_and_loads(self, tmp_path):
         recorder = ResultRecorder(root=str(tmp_path), flush_interval=3600)
         recorder.record(_result("2026-11-24T09:25:00"))
-        recorder.record(_result("2026-11-24T09:30:00"))
+        recorder.record(_result("2026-11-24T09:29:00"))
         written = recorder.flush()
         recorder.stop()
 
@@ -58,12 +58,36 @@ class TestRecorder:
         assert len(files) == 1
         rows = load_results(tmp_path, DATE, SYMBOL)
         assert [r["ts"] for r in rows] == [
-            "2026-11-24T09:25:00", "2026-11-24T09:30:00",
+            "2026-11-24T09:25:00", "2026-11-24T09:29:00",
         ]
         manifest = json.loads(
             (tmp_path / "eod" / DATE / "manifest.json").read_text()
         )
         assert manifest["rows"][f"{SYMBOL}:{DATE}"] == 2
+
+    def test_same_bucket_rewrites_one_file(self, tmp_path):
+        recorder = ResultRecorder(root=str(tmp_path), flush_interval=3600)
+        recorder.record(_result("2026-11-24T09:25:00"))
+        recorder.flush()
+        recorder.record(_result("2026-11-24T09:29:00"))
+        recorder.flush()
+        recorder.stop()
+
+        files = list((tmp_path / SYMBOL / DATE).glob("*.parquet"))
+        assert len(files) == 1
+        assert [r["ts"] for r in load_results(tmp_path, DATE, SYMBOL)] == [
+            "2026-11-24T09:25:00", "2026-11-24T09:29:00",
+        ]
+
+    def test_new_bucket_creates_a_second_file(self, tmp_path):
+        recorder = ResultRecorder(root=str(tmp_path), flush_interval=3600)
+        recorder.record(_result("2026-11-24T09:29:00"))
+        recorder.record(_result("2026-11-24T09:31:00"))
+        recorder.flush()
+        recorder.stop()
+
+        files = sorted((tmp_path / SYMBOL / DATE).glob("*.parquet"))
+        assert [p.stem for p in files] == ["0900", "0930"]
 
     def test_disabled_recorder_is_a_noop(self, tmp_path):
         recorder = ResultRecorder(root="", flush_interval=3600)

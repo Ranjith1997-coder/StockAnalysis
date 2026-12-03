@@ -291,7 +291,8 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
                     account: PaperAccount, mode: str = "intraday",
                     risk_scale: float = 1.0, now: Optional[datetime] = None,
                     min_pop: Optional[float] = None,
-                    rejection_reason: Optional[list[str]] = None) -> Optional[PaperPosition]:
+                    rejection_reason: Optional[list[str]] = None,
+                    details: Optional[dict] = None) -> Optional[PaperPosition]:
     """Run the full strike-selection -> SPAN -> sizing pipeline for one signal.
 
     Returns None (with a logged reason) if the signal can't produce a valid,
@@ -318,6 +319,8 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
 
     strike_gap = fetch_strike_gap(symbol, redis)
     atm_strike = fetch_atm_strike(symbol, redis)
+    if details is not None:
+        details["spot"] = atm_strike
 
     gate_pop = _min_pop_from_env() if min_pop is None else max(0.0, min_pop)
     if (gate_pop > 0 and signal.strategy in ("IRON_CONDOR", "STRANGLE")
@@ -382,6 +385,8 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         for leg in filled_legs
     ]
     margin_per_lot = span_calculator.calculate_margin(span_legs)
+    if details is not None:
+        details["margin_per_lot"] = margin_per_lot
     if margin_per_lot is None:
         logger.warning(f"[strategy_builder] SPAN margin unavailable for {symbol}/{signal.strategy} — skipping")
         return _reject("span_unavailable")
@@ -392,6 +397,8 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
     # checks margin already used, not this trade's).
     headroom = MAX_PORTFOLIO_MARGIN_PCT * account.capital - account.margin_used
     lots = min(lots, max(int(headroom / margin_per_lot), 0))
+    if details is not None:
+        details["lots"] = lots
     if lots == 0:
         logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — "
                     f"insufficient capital/margin headroom (₹{margin_per_lot:.0f}/lot)")

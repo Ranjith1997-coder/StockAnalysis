@@ -107,6 +107,23 @@ def patch_app_ctx(fake_ctx):
     shared.app_ctx = original
 
 
+# ── Paper decision capture ────────────────────────────────────────────────
+
+@pytest.fixture(autouse=True)
+def _disable_decision_recorder():
+    """Keep tests from writing data/paper_decisions; opt in explicitly."""
+    from services.paper_trading import decision_recorder as dr
+
+    previous = dr._recorder
+    dr._recorder = dr.DecisionRecorder(root="")
+    try:
+        yield
+    finally:
+        if dr._recorder is not None:
+            dr._recorder.stop()
+        dr._recorder = previous
+
+
 # ── In-process Redis ──────────────────────────────────────────────────────
 
 @pytest.fixture

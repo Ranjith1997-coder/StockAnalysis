@@ -24,6 +24,7 @@ from lib.notification.Notification import TELEGRAM_NOTIFICATIONS
 from services.common.redis_proxy import RedisProxy
 from services.common.version import BUILD_LABEL, GIT_COMMIT, GIT_DIRTY
 from services.paper_trading import engine, ledger
+from services.paper_trading.decision_recorder import get_decision_recorder
 from services.paper_trading.models import (
     ACCOUNT_KEY,
     CONFIG_KEY,
@@ -170,6 +171,8 @@ def _persist_closed_position_locked(redis, position: PaperPosition) -> bool:
            else COOLDOWN_TTL_SECONDS)
     redis.set_with_ttl(cooldown_key(position.symbol, position.strategy), "1", ex=ttl)
     redis.hset(positions_closed_key(today), mapping={position.position_id: position.to_json()})
+    lots = position.legs[0].lots if position.legs else 0
+    margin_per_lot = (position.margin_blocked / lots) if lots else 0.0
     redis.xadd(TRADES_STREAM, {
         "position_id": position.position_id,
         "symbol": position.symbol,
@@ -180,6 +183,12 @@ def _persist_closed_position_locked(redis, position: PaperPosition) -> bool:
         "pnl": str(position.pnl),
         "exit_reason": position.exit_reason or "",
         "timestamp": str(position.exit_timestamp),
+        "entry_timestamp": str(position.entry_timestamp),
+        "exit_timestamp": str(position.exit_timestamp or ""),
+        "lots": str(lots),
+        "margin_per_lot": str(round(margin_per_lot, 2)),
+        "pinn_z": str(position.signal_context.get("pinn_z", "")),
+        "mode": position.mode,
     }, maxlen=TRADES_STREAM_MAXLEN)
 
     account = get_account(redis)
@@ -470,7 +479,37 @@ def check_entry_gate(redis, symbol: str, now: "datetime | None" = None) -> str:
     return ""
 
 
-def record_entry_rejection(redis, signal, reason: str, now=None) -> None:
+def _decision_spot(redis, symbol: str):
+    try:
+        raw = redis.hget(f"data:tick:{symbol}", "last_price")
+        return float(raw) if raw not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _record_decision(signal, action: str, *, reason: str = "", spot=None,
+                     margin_per_lot=None, lots=None, pinn_z=None) -> None:
+    get_decision_recorder().record({
+        "symbol": signal.symbol,
+        "strategy": signal.strategy,
+        "source": signal.signal_source,
+        "action": action,
+        "reason": reason,
+        "level": signal.level,
+        "score": signal.score,
+        "spot": spot,
+        "put_wall": signal.put_wall_strike,
+        "call_wall": signal.call_wall_strike,
+        "sr_level": signal.sr_level,
+        "margin_per_lot": margin_per_lot,
+        "lots": lots,
+        "pinn_z": pinn_z if pinn_z is not None else signal.signal_context.get("pinn_z"),
+        "mode": signal.mode,
+    })
+
+
+def record_entry_rejection(redis, signal, reason: str, now=None, *, spot=None,
+                           margin_per_lot=None, lots=None, pinn_z=None) -> None:
     """Make every blocked entry attributable (log + daily counter).
 
     The 2026-12-01 replay-vs-live gap could not be explained because rejections
@@ -489,6 +528,8 @@ def record_entry_rejection(redis, signal, reason: str, now=None) -> None:
         "entry_rejected symbol=%s strategy=%s source=%s reason=%s",
         signal.symbol, signal.strategy, signal.signal_source, reason,
     )
+    _record_decision(signal, "rejected", reason=reason, spot=spot,
+                     margin_per_lot=margin_per_lot, lots=lots, pinn_z=pinn_z)
 
 
 def get_rejection_counts(redis, day: str) -> dict[str, int]:
@@ -503,7 +544,8 @@ def get_rejection_counts(redis, day: str) -> dict[str, int]:
 def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None:
     gate_reason = check_entry_gate(redis, signal.symbol)
     if gate_reason:
-        record_entry_rejection(redis, signal, gate_reason)
+        record_entry_rejection(redis, signal, gate_reason,
+                               spot=_decision_spot(redis, signal.symbol))
         return
 
     account = get_account(redis)
@@ -512,7 +554,8 @@ def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None
     passed, reason = check_entry_filters(signal, redis, account, open_positions,
                                          max_positions=int(_runtime_config.get("max_positions", MAX_POSITIONS)))
     if not passed:
-        record_entry_rejection(redis, signal, reason)
+        record_entry_rejection(redis, signal, reason,
+                               spot=_decision_spot(redis, signal.symbol))
         return
 
     # ── PINN confirmation (design doc 9.3, only for non-PINN-sourced
@@ -521,7 +564,9 @@ def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None
         pinn_z = get_pinn_confirmation(redis, signal)
         if pinn_z is not None:
             if pinn_z < PINN_CONFIRM_SUPPRESS_THRESHOLD:
-                record_entry_rejection(redis, signal, "pinn_suppressed")
+                record_entry_rejection(redis, signal, "pinn_suppressed",
+                                       spot=_decision_spot(redis, signal.symbol),
+                                       pinn_z=pinn_z)
                 logger.info("[paper-trading] %s %s suppressed by PINN (z=%.2f < %.1f)",
                             signal.symbol, signal.strategy, pinn_z, PINN_CONFIRM_SUPPRESS_THRESHOLD)
                 return
@@ -538,18 +583,31 @@ def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None
     # fire during market hours anyway (LIVE/INTRADAY layers don't exist
     # outside 09:15-15:30).
     rejection: list[str] = []
+    details: dict = {}
     position = build_position(signal, redis, span_calculator, account, mode=signal.mode,
                               risk_scale=float(_runtime_config.get("risk_scale", 1.0)),
-                              rejection_reason=rejection)
+                              rejection_reason=rejection, details=details)
     if position is None:
-        record_entry_rejection(redis, signal, rejection[0] if rejection else "no_position")
+        record_entry_rejection(
+            redis, signal, rejection[0] if rejection else "no_position",
+            spot=details.get("spot"), margin_per_lot=details.get("margin_per_lot"),
+            lots=details.get("lots"),
+        )
         return
     with _state_lock:
         # Re-read: margin may have moved while SPAN was being called.
         if portfolio_margin_exceeded(get_account(redis), new_margin=position.margin_blocked):
-            record_entry_rejection(redis, signal, "portfolio_margin_exceeded_with_new")
+            record_entry_rejection(
+                redis, signal, "portfolio_margin_exceeded_with_new",
+                spot=details.get("spot"),
+                margin_per_lot=details.get("margin_per_lot"),
+                lots=details.get("lots"),
+            )
             return
         persist_new_position(redis, position)
+        _record_decision(signal, "entry", spot=details.get("spot"),
+                         margin_per_lot=details.get("margin_per_lot"),
+                         lots=details.get("lots"))
 
 
 def drain_signal_queues(redis, span_calculator: SpanCalculator) -> int:

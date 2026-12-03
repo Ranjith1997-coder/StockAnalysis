@@ -76,6 +76,7 @@ class ResultRecorder:
         moment = datetime.fromtimestamp(stamp)
         day = moment.date().isoformat()
         symbol = result.get("symbol") or "UNKNOWN"
+        bucket = f"{moment.hour:02d}{(moment.minute // 30) * 30:02d}"
         row = {
             "ts": moment.isoformat(timespec="seconds"),
             "symbol": symbol,
@@ -90,7 +91,7 @@ class ResultRecorder:
             "job_id": result.get("job_id", ""),
         }
         with self._lock:
-            self._buffer.setdefault((symbol, day), []).append(row)
+            self._buffer.setdefault((symbol, day, bucket), []).append(row)
 
     def _loop(self) -> None:
         while not self._stop.wait(self._flush_interval):
@@ -113,12 +114,15 @@ class ResultRecorder:
             logger.warning("[analysis-capture] disk below 1 GB — dropping %d rows",
                            sum(len(rows) for rows in buffer.values()))
             return 0
-        stamp = datetime.now().strftime("%H%M%S")
-        for (symbol, day), rows in buffer.items():
+        for (symbol, day, bucket), rows in buffer.items():
             folder = self._root / symbol / day
             folder.mkdir(parents=True, exist_ok=True)
-            path = folder / f"{stamp}.parquet"
+            path = folder / f"{bucket}.parquet"
             frame = pd.DataFrame(rows)
+            if path.is_file():
+                # Rewrite the current 30-minute bucket with every row seen so
+                # far; ~13 files per symbol/day instead of ~76 tiny ones.
+                frame = pd.concat([pd.read_parquet(path), frame], ignore_index=True)
             for column in COLUMNS:
                 if column not in frame.columns:
                     frame[column] = None

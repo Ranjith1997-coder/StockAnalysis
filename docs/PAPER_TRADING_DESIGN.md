@@ -1123,3 +1123,15 @@ Two guards were added after that incident:
    structure, `max_loss <= 0` means the credit exceeds the maximum payoff,
    which cannot be executable. The position is rejected and logged, and the
    E2E `risk_limits` oracle treats a negative max loss as a failure.
+
+
+## Decision capture (2026-12-03)
+
+Every entry attempt is recorded to
+`data/paper_decisions/{DATE}/decisions.parquet`: accepted and rejected, with
+the reason (`insufficient_capital`, `pinn_suppressed`, `stale_sensibull`, …),
+the SPAN margin per lot, lots, PINN z, walls/strike level and spot at decision
+time. Paper is index-only; non-index analysis results are ignored by the
+router. The trade stream also carries `entry_timestamp`, `exit_timestamp`,
+`lots`, `margin_per_lot`, `pinn_z` and `mode`, so attribution never has to
+infer them again. Disable capture with `PAPER_DECISION_ROOT=`.
