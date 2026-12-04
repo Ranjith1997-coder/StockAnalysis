@@ -203,6 +203,16 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-04 — **Outage:** the box lost power at 10:24 and rebooted at
+  11:40 (battery 0 %, "Not charging", no UPS; no clean-shutdown journal
+  lines). 83-minute gap in capture/analysis/paper; `open_oi` reset on the
+  11:41 restart, so the day is marked contaminated in the backtester. Redis
+  RDB preserved the two open positions; all 11 units auto-started; smoke
+  33/33 after boot. New decision capture worked as designed: 29 decisions
+  with reasons/margins (duplicate 12, pinn_suppressed 9, stale_sensibull 3,
+  stale_agg 2, outside window 1) and the first entry with a recorded
+  margin_per_lot (₹34,328). Hardening: UPS + external heartbeat watchdog +
+  scheduled backups are now demonstrably necessary.
 - 2026-12-02 (evening) — Live-vs-replay gap, Step 1+2 done. Entry
   rejections are attributed (`entry_rejected` + `paper:rejections:<date>`),
   which found the PINN ITM bug (invalid skew-fade strikes; fixed with an OTM

@@ -9,6 +9,11 @@ from __future__ import annotations
 EXPECTED_SNAPSHOTS_PER_SYMBOL = 748      # 09:15-15:30 at 30 s
 
 CONTAMINATED_DAYS: dict[str, str] = {
+    "2026-12-04": (
+        "83-minute platform outage 10:24-11:47 IST (abrupt power loss; battery "
+        "0%/not charging, no UPS). Capture, analysis and paper stopped; open_oi "
+        "baseline reset on the 11:41 restart"
+    ),
     "2026-11-30": (
         "phantom BANKNIFTY credit spread from stale-LTP fills "
         "(credit 754 vs 200-pt max payoff); capture partial after OOM restarts"
