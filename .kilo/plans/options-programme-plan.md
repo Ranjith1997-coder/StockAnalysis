@@ -203,6 +203,16 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-14 — Week (Dec 7-11, complete captures) measured: 13 trades,
+  4 wins (31%), **−₹3,967** — NIFTY IC −2,548 (6 trades), BANKNIFTY
+  CREDIT_SPREAD −1,302 (3, zero wins), SENSEX IC −117 (4). Gate decisions:
+  pinn_suppressed 270 (all BANKNIFTY; z range −0.16..+0.12), duplicate 275,
+  insufficient_capital 103 (SENSEX 53, NIFTY 50), stale_agg 33. Live stall
+  today: ticks frozen at ~10:22 while ws1/ws2 still report connected
+  (tick_count static, last_equity_tick 30+ min); no WS liveness watchdog.
+  Day marked contaminated. No code commits since Dec 4. Next: WS watchdog,
+  then evaluate PINN suppression with the recorded-gate replay before any
+  new indicator.
 - 2026-12-04 — **Outage:** the box lost power at 10:24 and rebooted at
   11:40 (battery 0 %, "Not charging", no UPS; no clean-shutdown journal
   lines). 83-minute gap in capture/analysis/paper; `open_oi` reset on the
