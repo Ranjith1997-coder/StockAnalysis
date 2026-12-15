@@ -28,7 +28,7 @@ import signal as sig
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -54,6 +54,11 @@ from services.common.version import BUILD_LABEL as _BUILD_LABEL, GIT_COMMIT as _
 from services.common.redis_proxy import RedisProxy
 from services.market_data.snapshot_publisher import SnapshotPublisher
 from services.market_data.chain_recorder import ChainRecorder
+from services.market_data.instruments import (
+    InstrumentMaster,
+    expiry_date,
+    expiries_on_or_after,
+)
 from services.market_data.signal_publisher import RedisSignalBus
 from services.market_data.ws_watchdog import SocketWatchdog
 from services.common.metrics import set_stock, incr_system, set_system
@@ -171,14 +176,23 @@ def _register_option_tokens(registry: TokenRegistry, all_options_df, all_futures
 
 def _register_one_symbol(registry, stock, all_options_df, all_futures_df, parent_type):
     symbol = stock.stock_symbol
+    today = date.today()
     options = all_options_df[all_options_df["name"] == symbol]
     options = options[["instrument_token", "tradingsymbol", "expiry", "strike", "instrument_type"]]
 
-    expiry_dates = sorted(options["expiry"].unique())
+    # The dump keeps expired contracts for a while, so "first expiry row" can be
+    # yesterday's contract. Always select expiries >= today.
+    expiry_dates = expiries_on_or_after(options["expiry"], today)
     if not expiry_dates:
+        logger.warning(f"[market-data] {symbol}: no unexpired option contracts found")
         return
-
-    current_options = options[options["expiry"] == expiry_dates[0]]
+    options_by_expiry = {
+        d: options[options["expiry"].map(expiry_date) == d] for d in expiry_dates
+    }
+    current_options = options_by_expiry[expiry_dates[0]]
+    next_options = (
+        options_by_expiry[expiry_dates[1]] if len(expiry_dates) > 1 else pd.DataFrame()
+    )
 
     # Strike gap from the nearest-expiry chain (NIFTY 50, BANKNIFTY/SENSEX 100…).
     # Without this TokenRegistry falls back to 50 → wrong ATM rounding,
@@ -189,26 +203,25 @@ def _register_one_symbol(registry, stock, all_options_df, all_futures_df, parent
         logger.debug(f"[market-data] {symbol} strike_gap={gap}")
 
     if parent_type == TokenType.INDEX:
-        exp0 = expiry_dates[0]
-        expiry_str = exp0.strftime("%Y-%m-%d") if hasattr(exp0, "strftime") else str(exp0)[:10]
-        stock._tick_store.set_options_expiry(expiry_str)
+        stock._tick_store.set_options_expiry(str(expiry_dates[0]))
 
     zerodha_ctx = stock.zerodha_ctx
     zerodha_ctx["option_chain"]["current"] = current_options
-    if len(expiry_dates) > 1:
-        zerodha_ctx["option_chain"]["next"] = options[options["expiry"] == expiry_dates[1]]
-    else:
-        zerodha_ctx["option_chain"]["next"] = pd.DataFrame()
+    zerodha_ctx["option_chain"]["next"] = next_options
 
     futures = all_futures_df[all_futures_df["name"] == symbol]
     futures = futures[["instrument_token", "tradingsymbol", "expiry", "instrument_type"]]
-    futures_expiry = sorted(futures["expiry"].unique())
-    if futures_expiry:
-        zerodha_ctx["futures_mdata"]["current"] = futures[futures["expiry"] == futures_expiry[0]]
-        zerodha_ctx["futures_mdata"]["next"] = (
-            futures[futures["expiry"] == futures_expiry[1]]
-            if len(futures_expiry) > 1 else pd.DataFrame()
-        )
+    futures_expiry_dates = expiries_on_or_after(futures["expiry"], today)
+    futures_by_expiry = {
+        d: futures[futures["expiry"].map(expiry_date) == d] for d in futures_expiry_dates
+    }
+    zerodha_ctx["futures_mdata"]["current"] = (
+        futures_by_expiry[futures_expiry_dates[0]] if futures_expiry_dates else pd.DataFrame()
+    )
+    zerodha_ctx["futures_mdata"]["next"] = (
+        futures_by_expiry[futures_expiry_dates[1]]
+        if len(futures_expiry_dates) > 1 else pd.DataFrame()
+    )
 
     for _, row in current_options.iterrows():
         registry.register(TokenInfo(
@@ -218,17 +231,20 @@ def _register_one_symbol(registry, stock, all_options_df, all_futures_df, parent
             tradingsymbol=row["tradingsymbol"],
             strike=float(row["strike"]),
             option_type=row["instrument_type"],
+            expiry=str(expiry_dates[0]),
         ))
 
-    current_futures = futures[futures["expiry"] == futures_expiry[0]] if futures_expiry else pd.DataFrame()
-    for _, row in current_futures.iterrows():
-        registry.register(TokenInfo(
-            token=int(row["instrument_token"]),
-            token_type=TokenType.FUTURE,
-            parent_symbol=symbol,
-            tradingsymbol=row["tradingsymbol"],
-            expiry=str(row["expiry"]),
-        ))
+    # Current AND next futures: the next contract carries rollover OI and basis,
+    # and was previously recorded in futures_mdata but never subscribed.
+    for expiry_day in futures_expiry_dates[:2]:
+        for _, row in futures_by_expiry[expiry_day].iterrows():
+            registry.register(TokenInfo(
+                token=int(row["instrument_token"]),
+                token_type=TokenType.FUTURE,
+                parent_symbol=symbol,
+                tradingsymbol=row["tradingsymbol"],
+                expiry=str(expiry_day),
+            ))
 
     if not shared.app_ctx.stockExpires and expiry_dates:
         shared.app_ctx.stockExpires = [str(e) for e in expiry_dates]
@@ -551,13 +567,12 @@ def main():
 
     # 3. Load instruments + register tokens
     logger.info("[market-data] Loading Zerodha instruments...")
-    kc = KiteConnect(constant.DUMMY_API_KEY_ZERODHA)
-    all_instruments = pd.DataFrame(kc.instruments())
-    all_options = all_instruments[all_instruments["segment"].isin(["NFO-OPT", "BFO-OPT"])]
-    all_futures = all_instruments[all_instruments["segment"].isin(["NFO-FUT", "BFO-FUT"])]
+    master = InstrumentMaster(KiteConnect(constant.DUMMY_API_KEY_ZERODHA))
+    master.refresh()
+    shared.app_ctx.instrument_master = master
 
     _register_base_tokens(registry)
-    _register_option_tokens(registry, all_options, all_futures)
+    _register_option_tokens(registry, master.options(), master.futures())
 
     # 4. Wait for enctoken
     enctoken = _wait_for_enctoken(redis)

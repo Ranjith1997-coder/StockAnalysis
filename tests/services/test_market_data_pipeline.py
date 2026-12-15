@@ -1,6 +1,6 @@
 """market-data: registration (strike gap, expiry), Sensibull mode selection, atomic snapshot publish."""
 import json
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -12,22 +12,32 @@ from services.market_data import main as md_main
 from services.market_data.snapshot_publisher import SnapshotPublisher
 
 
+NEAR_EXPIRY = date.today() + timedelta(days=1)
+FAR_EXPIRY = date.today() + timedelta(days=8)
+PAST_EXPIRY = date.today() - timedelta(days=3)
+
+
 def _options_df():
     rows = []
     tok = 1
-    for exp, strikes in ((date(2026, 11, 25), [52200, 52300, 52400, 52500]),
-                         (date(2026, 12, 2), [52250, 52300])):   # finer far expiry ignored
+    for exp, strikes in ((PAST_EXPIRY, [52900, 53000]),       # expired: must be ignored
+                         (NEAR_EXPIRY, [52200, 52300, 52400, 52500]),
+                         (FAR_EXPIRY, [52250, 52300])):
         for k in strikes:
             for side in ("CE", "PE"):
-                rows.append({"instrument_token": tok, "tradingsymbol": f"BN{k}{side}", "expiry": exp,
+                rows.append({"instrument_token": tok, "tradingsymbol": f"BN{tok}{side}", "expiry": exp,
                              "strike": float(k), "instrument_type": side, "name": "BANKNIFTY"})
                 tok += 1
     return pd.DataFrame(rows)
 
 
 def _futures_df():
-    return pd.DataFrame([{"instrument_token": 999, "tradingsymbol": "BNFUT", "expiry": date(2026, 11, 25),
-                          "instrument_type": "FUT", "name": "BANKNIFTY"}])
+    return pd.DataFrame([
+        {"instrument_token": 998, "tradingsymbol": "BNFUT", "expiry": NEAR_EXPIRY,
+         "instrument_type": "FUT", "name": "BANKNIFTY"},
+        {"instrument_token": 999, "tradingsymbol": "BNFUT_NEXT", "expiry": FAR_EXPIRY,
+         "instrument_type": "FUT", "name": "BANKNIFTY"},
+    ])
 
 
 class TestRegisterOneSymbol:
@@ -37,8 +47,16 @@ class TestRegisterOneSymbol:
         idx = Stock("Nifty Bank", "BANKNIFTY", is_index=True)
         md_main._register_one_symbol(reg, idx, _options_df(), _futures_df(), md_main.TokenType.INDEX)
         assert reg.get_strike_gap("BANKNIFTY") == 100.0
-        assert idx.options_aggregate["expiry"] == "2026-11-25"
+        assert idx.options_aggregate["expiry"] == NEAR_EXPIRY.isoformat()
         assert reg.round_to_strike(52340.0, "BANKNIFTY") == 52300.0
+        # the expired contract is never registered; the far expiry is next
+        option_tokens = set(reg.get_all_tokens_of_type(md_main.TokenType.OPTION))
+        near_rows = _options_df()
+        near_tokens = set(near_rows.loc[near_rows["expiry"] == NEAR_EXPIRY, "instrument_token"])
+        assert option_tokens == near_tokens
+        # current AND next futures are registered
+        future_tokens = set(reg.get_all_tokens_of_type(md_main.TokenType.FUTURE))
+        assert future_tokens == {998, 999}
 
 
 class TestSensibullMode:

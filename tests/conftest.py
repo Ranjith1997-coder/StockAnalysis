@@ -78,6 +78,7 @@ class FakeAppCtx:
         self.zd_ticker_manager = None
         self.zd_kc = None
         self.token_registry = None
+        self.instrument_master = None
         self.signal_bus = None
         self.correlator = None
         self.narrator = None

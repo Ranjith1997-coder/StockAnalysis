@@ -30,6 +30,8 @@ class AppContext:
         self.zd_ticker_manager: Optional[ZerodhaTickerManager] = None
         self.zd_kc: Optional[KiteConnect] = None
         self.token_registry: Optional[TokenRegistry] = None
+        # Market-data's cached exchange instrument dump (expiries, lots, tokens).
+        self.instrument_master = None
         self.signal_bus: Optional[SignalBus] = None
         self.correlator: Optional[SignalCorrelator] = None
         self.narrator: Optional[MarketNarrator] = None
