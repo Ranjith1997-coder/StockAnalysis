@@ -24,16 +24,6 @@ ENV_OPTIONS_SOURCE      = "OPTIONS_SOURCE"         # "zerodha" (default) or "sen
 # SENSEX uses BFO segment on Zerodha (BSE derivatives); NIFTY/BANKNIFTY use NFO (NSE derivatives).
 LIVE_OPTIONS_INDICES = ["NIFTY", "BANKNIFTY", "SENSEX"]
 
-# Lot sizes per index (contract multiplier). NOT used by GEXAnalyser: options OI
-# from Zerodha ticks is already in units/shares, so GEX = gamma × OI × spot² × 0.01
-# needs no lot multiplier. Kept for consumers that convert units ↔ contracts.
-INDEX_LOT_SIZES = {
-    "NIFTY":     75,
-    "BANKNIFTY": 15,
-    "SENSEX":    10,
-    "FINNIFTY":  40,
-}
-
 # Indices excluded from all analysis (fetch + orchestrator).
 # INDIA_VIX — volatility index, has no options chain; Sensibull API returns 500 for it.
 # FINNIFTY  — Sensibull insights API returns 500; low retail relevance.

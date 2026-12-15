@@ -89,6 +89,7 @@ OPTIONS_AGG = HashSchema(
     }),
     optional=frozenset({
         "gex_total", "gex_ce", "gex_pe", "gex_regime", "gex_flip_level",
+        "iv_units", "dte_calendar", "dte_business",
     }),
 )
 

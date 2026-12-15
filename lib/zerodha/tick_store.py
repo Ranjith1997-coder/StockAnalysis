@@ -57,6 +57,10 @@ class TickStore:
             "total_pe_oi": 0,
             "live_pcr": 0.0,
             "atm_strike": None,
+            # Units and expiry clock: published so consumers never guess.
+            "iv_units": "percent",
+            "dte_calendar": 0,
+            "dte_business": 0,
             "atm_straddle_premium": 0.0,
             "atm_iv_ce": 0.0,
             "atm_iv_pe": 0.0,

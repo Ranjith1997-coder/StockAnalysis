@@ -15,8 +15,8 @@ import math
 from typing import Iterable, Optional
 
 from tools.pinn_volatility.model.bs_utils import norm_cdf
+from lib.fno.conventions import RISK_FREE
 
-RISK_FREE = 0.065
 STRADDLE_TO_SIGMA = 0.8      # ATM straddle ≈ 0.8 · σ√T
 
 

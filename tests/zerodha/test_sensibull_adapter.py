@@ -2,6 +2,8 @@
 from datetime import datetime
 from unittest.mock import MagicMock
 
+import pytest
+
 from common.Stock import Stock
 from lib.fno.sensibull_adapter import SensibullAdapter
 
@@ -58,7 +60,9 @@ class TestEnrichmentOnly:
         assert agg["total_ce_oi"] == agg_before["total_ce_oi"]
         # enrichment fields patched
         assert agg["future_price"] == 99999.0
-        assert agg["atm_iv"] == 0.14
+        # atm_iv is normalised to percent; iv_units says so explicitly
+        assert agg["atm_iv"] == pytest.approx(14.0)
+        assert agg["iv_units"] == "percent"
         assert agg["max_pain_strike"] == 24000
 
 

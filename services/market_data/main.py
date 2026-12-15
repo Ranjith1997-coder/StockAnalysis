@@ -28,7 +28,9 @@ import signal as sig
 import sys
 import threading
 import time
+from datetime import datetime
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from dotenv import load_dotenv
@@ -41,6 +43,7 @@ from common.Stock import Stock
 from common.helperFunctions import get_stock_objects_from_json
 from lib.logging_util import get_logger
 logger = get_logger("market-data")
+IST = ZoneInfo("Asia/Kolkata")
 from common.token_registry import (
     TokenInfo,
     TokenType,
@@ -398,9 +401,40 @@ def _start_sensibull_feeds(tm: ZerodhaTickerManager, enrichment_only: bool):
 
 _prev_total_ticks = 0
 
+def _patch_contract_dte(publisher: SnapshotPublisher | None, now: datetime | None = None) -> None:
+    """Publish calendar/business days to expiry into each index aggregate.
+
+    Runs with the 30 s heartbeat (not the 1 s publisher): the trading-day check
+    is holiday-calendar I/O and the value only changes at midnight.
+    """
+    if publisher is None:
+        return
+    now = now or datetime.now(IST)
+    try:
+        from common.market_calendar import is_trading_day
+        from lib.fno.conventions import calendar_dte, business_dte
+    except Exception as exc:
+        logger.debug("[market-data] dte helpers unavailable: %s", exc)
+        return
+    for idx in getattr(publisher, "_index_objs", []):
+        if idx.stock_symbol not in constant.LIVE_OPTIONS_INDICES:
+            continue
+        expiry = idx._tick_store.options_aggregate.get("expiry")
+        if not expiry:
+            continue
+        try:
+            idx._tick_store.patch_options_aggregate({
+                "dte_calendar": calendar_dte(now, expiry),
+                "dte_business": business_dte(now, expiry, is_trading_day),
+            })
+        except Exception as exc:
+            logger.debug("[market-data] dte patch failed for %s: %s", idx.stock_symbol, exc)
+
+
 def _update_heartbeat(redis: RedisProxy, tm: ZerodhaTickerManager,
                       publisher: SnapshotPublisher | None = None):
     global _prev_total_ticks
+    _patch_contract_dte(publisher)
     ws1_subs = 0
     ws2_subs = 0
     ws2_reconnects = 0

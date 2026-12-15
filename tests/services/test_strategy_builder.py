@@ -15,6 +15,7 @@ from services.paper_trading.strategy_builder import (
     compute_lots,
     fetch_atm_strike,
     fetch_expiry,
+    fetch_spot,
     fetch_strike_gap,
     fetch_tick,
     get_ltp,
@@ -236,6 +237,18 @@ class TestRedisFacingWrappers:
         redis.hget.return_value = None
         assert fetch_tick("NIFTY", 24000.0, "PE", redis) is None
 
+    def test_fetch_spot_reads_the_index_tick(self):
+        redis = MagicMock()
+        redis.hget.return_value = "24512.5"
+        assert fetch_spot("NIFTY", redis) == 24512.5
+
+    def test_fetch_spot_missing_or_zero_is_none(self):
+        redis = MagicMock()
+        redis.hget.return_value = None
+        assert fetch_spot("NIFTY", redis) is None
+        redis.hget.return_value = "0"
+        assert fetch_spot("NIFTY", redis) is None
+
 
 def _nifty_instruments():
     return {
@@ -417,7 +430,7 @@ class TestPopGate:
         from lib.fno.option_math import widen_short_strikes
 
         expected_put, expected_call = widen_short_strikes(
-            24_000, 25_000, 24_500, 50, 0.18, 2 / 365, 0.95
+            24_000, 25_000, 24_500, 50, 0.18, 2 / 252, 0.85
         )
         assert (expected_put, expected_call) != (24_000, 25_000)
 
@@ -437,7 +450,7 @@ class TestPopGate:
             return None
         redis.hget.side_effect = hget
         redis.hgetall.side_effect = lambda key: (
-            {"atm_iv": "18.0", "dte": "2"}
+            {"atm_iv": "18.0", "dte_business": "2"}
             if key.startswith("data:options_agg:")
             else {k: "{}" for k in ticks}
         )
@@ -448,12 +461,45 @@ class TestPopGate:
                 EntrySignal(strategy="IRON_CONDOR", symbol="NIFTY",
                             put_wall_strike=24_000.0, call_wall_strike=25_000.0),
                 redis, span, PaperAccount(capital=1_000_000.0),
-                min_pop=0.95,
+                min_pop=0.85,
             )
 
         assert position is not None
         shorts = {leg.strike for leg in position.legs if leg.side == "SELL"}
         assert shorts == {expected_put, expected_call}
+
+    @patch("services.paper_trading.strategy_builder.time.time", return_value=1000.0)
+    def test_gate_refuses_without_business_dte(self, _mock_time):
+        ticks = {}
+        for strike in range(23_400, 25_700, 50):
+            ticks[f"{float(strike)}_CE"] = {"ltp": 50.0, "iv": 18.0}
+            ticks[f"{float(strike)}_PE"] = {"ltp": 50.0, "iv": 18.0}
+
+        redis = MagicMock()
+        def hget(key, field=None):
+            if key.startswith("data:sensibull:"):
+                return json.dumps({"per_expiry_map": {"2026-07-21": {}}})
+            if key.startswith("data:options_agg:"):
+                return "24500.0" if field == "atm_strike" else None
+            if key.startswith("data:options_live:"):
+                return json.dumps(ticks[field]) if field in ticks else None
+            return None
+        redis.hget.side_effect = hget
+        redis.hgetall.side_effect = lambda key: (
+            {"atm_iv": "18.0"} if key.startswith("data:options_agg:") else {}
+        )
+
+        reasons: list[str] = []
+        position = build_position(
+            EntrySignal(strategy="IRON_CONDOR", symbol="NIFTY",
+                        put_wall_strike=24_000.0, call_wall_strike=25_000.0),
+            redis, SpanCalculator(_nifty_instruments()),
+            PaperAccount(capital=1_000_000.0),
+            min_pop=0.85, rejection_reason=reasons,
+        )
+
+        assert position is None
+        assert reasons == ["pop_gate_no_dte"]
 
 
 class TestExecutablePricing:

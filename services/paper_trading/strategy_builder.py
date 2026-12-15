@@ -266,6 +266,18 @@ def fetch_atm_strike(symbol: str, redis) -> Optional[float]:
         return None
 
 
+def fetch_spot(symbol: str, redis) -> Optional[float]:
+    """Index spot from the live tick, for decision attribution (not pricing)."""
+    raw = redis.hget(f"data:tick:{symbol}", "last_price")
+    if not raw:
+        return None
+    try:
+        spot = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return spot if spot > 0 else None
+
+
 def fetch_tick(symbol: str, strike: float, option_type: str, redis) -> Optional[dict]:
     raw = redis.hget(f"data:options_live:{symbol}", f"{float(strike)}_{option_type}")
     if not raw:
@@ -320,24 +332,29 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
     strike_gap = fetch_strike_gap(symbol, redis)
     atm_strike = fetch_atm_strike(symbol, redis)
     if details is not None:
-        details["spot"] = atm_strike
+        details["spot"] = fetch_spot(symbol, redis) or atm_strike
 
     gate_pop = _min_pop_from_env() if min_pop is None else max(0.0, min_pop)
     if (gate_pop > 0 and signal.strategy in ("IRON_CONDOR", "STRANGLE")
             and signal.put_wall_strike is not None
             and signal.call_wall_strike is not None
             and strike_gap and atm_strike):
+        from lib.fno.conventions import BUSINESS_YEAR_DAYS, to_decimal
         from lib.fno.option_math import widen_short_strikes
         agg = redis.hgetall(f"data:options_agg:{symbol}")
         try:
-            iv = float(agg.get("atm_iv") or 0) / 100.0
-            dte = max(float(agg.get("dte") or 1), 1.0)
+            iv = to_decimal(agg.get("atm_iv") or 0)
+            dte_business = float(agg.get("dte_business") or 0)
         except (TypeError, ValueError):
-            iv, dte = 0.0, 1.0
+            iv, dte_business = 0.0, 0.0
         if iv > 0:
+            if dte_business <= 0:
+                logger.warning(f"[strategy_builder] {symbol} | POP gate needs dte_business")
+                return _reject("pop_gate_no_dte")
             widened_put, widened_call = widen_short_strikes(
                 float(signal.put_wall_strike), float(signal.call_wall_strike),
-                float(atm_strike), float(strike_gap), iv, dte / 365.0, gate_pop,
+                float(atm_strike), float(strike_gap), iv,
+                dte_business / BUSINESS_YEAR_DAYS, gate_pop,
             )
             if (widened_put, widened_call) != (float(signal.put_wall_strike),
                                                float(signal.call_wall_strike)):

@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 from typing import Optional
 
+from lib.fno.charges import load_charges
+
 
 # ── Redis key schema (docs/PAPER_TRADING_DESIGN.md section 5.2) ────────────
 
@@ -45,17 +47,25 @@ def instruments_key(symbol: str) -> str:
 # ── Cost model (docs/PAPER_TRADING_DESIGN.md section 5.3) ──────────────────
 
 DEFAULT_SLIPPAGE_BPS = 50               # 0.5%
-DEFAULT_BROKERAGE_PER_ORDER = 20.0      # Rs 20 per leg per order (entry or exit)
-# Index options statutory charges (NSE, effective Oct 2024):
-DEFAULT_STT_PCT = 0.001                 # STT 0.1% of premium, SELL trades only
-DEFAULT_EXCHANGE_CHARGES_PCT = 0.0003503  # NSE txn charge 0.03503% of premium (all trades)
-BSE_EXCHANGE_CHARGES_PCT = 0.000325     # BSE (SENSEX/BANKEX) options txn charge 0.0325%
-DEFAULT_STAMP_DUTY_PCT = 0.00003        # stamp duty 0.003% of premium, BUY trades only
-SEBI_FEE_PER_CRORE = 10.0               # Rs 10 per crore of turnover (all trades)
-GST_PCT = 0.18                          # 18% on brokerage + exchange charges + SEBI fee
+_CHARGES = load_charges()
+DEFAULT_BROKERAGE_PER_ORDER = _CHARGES.brokerage_per_order   # Rs 20 per leg per order
+# Index options statutory charges (configs/charges.yaml):
+DEFAULT_STT_PCT = _CHARGES.stt_sell_pct            # STT 0.1% of premium, SELL trades only
+STT_EXERCISE_PCT = _CHARGES.stt_exercise_pct       # 0.125% of intrinsic on exercised ITM longs
+DEFAULT_EXCHANGE_CHARGES_PCT = _CHARGES.exchange_pct("NIFTY")  # NSE txn charge on premium
+BSE_EXCHANGE_CHARGES_PCT = _CHARGES.exchange_pct("SENSEX")     # BSE options txn charge
+DEFAULT_STAMP_DUTY_PCT = _CHARGES.stamp_duty_buy_pct  # stamp duty, BUY trades only
+SEBI_FEE_PER_CRORE = _CHARGES.sebi_fee_per_crore   # Rs 10 per crore of turnover
+GST_PCT = _CHARGES.gst_pct                          # 18% on brokerage + exchange + SEBI fee
 DEFAULT_CAPITAL = 1_000_000.0           # Rs 10L virtual capital
 
 BSE_SYMBOLS = {"SENSEX", "BANKEX"}
+
+
+def compute_exercise_stt(intrinsic_value: float, qty: int,
+                         pct: float = STT_EXERCISE_PCT) -> float:
+    """STT on exercise of ITM long options: 0.125% of intrinsic settlement value."""
+    return max(0.0, pct * intrinsic_value * qty)
 
 
 def exchange_charges_pct_for(symbol: str) -> float:

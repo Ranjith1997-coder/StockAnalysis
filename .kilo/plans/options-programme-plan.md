@@ -306,6 +306,7 @@ live execution — the box currently has no runtime protection.
 ## Related documents
 
 - [`docs/institutional-roadmap.md`](../../docs/institutional-roadmap.md) — institutional-grade assessment, findings and phased plan (supersedes the M3–M8 sequencing above)
+- [`docs/phase0-integrity-design.md`](../../docs/phase0-integrity-design.md) — Phase 0 complete design (contracts, task specs, PR plan, G0 gate, rollback)
 - [`options-indicators-roadmap.md`](./options-indicators-roadmap.md) — task-level specs (I/M/O/S/X items)
 - `docs/pinn-volatility-engine.md` — PINN model status and experiment log
 - `docs/PAPER_TRADING_DESIGN.md` — paper trading design

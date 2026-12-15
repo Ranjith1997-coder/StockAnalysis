@@ -1,0 +1,15 @@
+# Statutory and broker charges for index options.
+# Source of truth for services/paper_trading/models.py. Update with an
+# effective date when the exchange or the regulator changes a rate; never edit
+# historical numbers in place (add a new file/version when rates change).
+effective_from: "2024-10-01"
+
+brokerage_per_order: 20.0          # Rs per executed order (flat)
+stt_sell_pct: 0.001                # 0.1 % of premium, sell side
+stt_exercise_pct: 0.00125          # 0.125 % of intrinsic value on exercise (ITM longs)
+exchange_charges_pct:
+  NSE: 0.0003503                   # 0.03503 % of premium
+  BSE: 0.000325                    # 0.0325 % of premium (SENSEX/BANKEX)
+stamp_duty_buy_pct: 0.00003        # 0.003 % of premium, buy side
+sebi_fee_per_crore: 10.0           # Rs 10 per crore of turnover
+gst_pct: 0.18                      # 18 % on brokerage + exchange + SEBI fee

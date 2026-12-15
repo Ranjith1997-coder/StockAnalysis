@@ -15,14 +15,12 @@ import pandas as pd
 
 from services.common.serialization import dataframe_to_json, safe_json_dumps
 from services.data_gateway.sensibull_fetcher import _compute_max_pain
+from lib.fno.conventions import FALLBACK_LOT_SIZES
 
 from .loader import Snapshot
 from .replay_redis import ReplayRedis
 
-DEFAULT_LOT_SIZES = {
-    "NIFTY": 75, "BANKNIFTY": 35, "SENSEX": 20,
-    "FINNIFTY": 65, "MIDCPNIFTY": 120, "BANKEX": 30,
-}
+DEFAULT_LOT_SIZES = dict(FALLBACK_LOT_SIZES)
 OI_HISTORY_LEN = 15
 
 

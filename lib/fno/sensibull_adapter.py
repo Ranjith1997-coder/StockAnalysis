@@ -31,6 +31,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from lib.logging_util import get_logger
+from lib.fno.conventions import to_percent
 logger = get_logger("fno")
 
 if TYPE_CHECKING:
@@ -193,7 +194,9 @@ class SensibullAdapter:
         # Always patched regardless of mode — Zerodha never writes these fields.
         ts = index_stock._tick_store
         patch: dict = {
-            "atm_iv":            data.get("atm_iv", 0.0) or 0.0,
+            # Normalise to percent so every consumer divides by 100 exactly once.
+            "atm_iv":            to_percent(data.get("atm_iv", 0.0) or 0.0),
+            "iv_units":          "percent",
             "atm_iv_percentile": data.get("atm_iv_percentile", 0.0) or 0.0,
             "atm_ivp_type":      data.get("atm_ivp_type"),
             "max_pain_strike":   data.get("max_pain_strike"),

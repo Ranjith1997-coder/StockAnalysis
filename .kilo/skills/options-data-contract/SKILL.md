@@ -34,7 +34,11 @@ atm_strike, atm_straddle_premium, atm_iv_ce, atm_iv_pe, iv_skew,
 max_oi_ce_strike, max_oi_pe_strike, max_pain_strike, future_price, expiry,
 net_ce_oi_change, net_pe_oi_change, net_ce_oi_change_tick,
 net_pe_oi_change_tick, atm_iv, atm_iv_percentile, atm_ivp_type, last_updated,
-option_tick_count, tick_count`.
+option_tick_count, tick_count, iv_units, dte_calendar, dte_business`.
+
+`iv_units` is always `percent` (an IV of 13.5 is 13.5). `dte_calendar` and
+`dte_business` are whole days / trading sessions to `expiry`, recomputed by the
+publisher; `dte_business` is what probability gates must use.
 
 A **stale mirror** of the GEX fields is also published here:
 `gex_total, gex_ce, gex_pe, gex_regime, gex_flip_level`. They are copied from

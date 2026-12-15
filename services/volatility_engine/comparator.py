@@ -34,9 +34,9 @@ import torch
 from tools.pinn_volatility.model.bs_utils import invert_bs
 from tools.pinn_volatility.model.pinn import normalize
 from lib.logging_util import get_logger
+from lib.fno.conventions import RISK_FREE as RISK_FREE_RATE
 logger = get_logger("volatility-engine")
 
-RISK_FREE_RATE = 0.07
 DIVIDEND_YIELD = 0.0
 K_MAX = 2.0
 MAX_IV = 2.0
