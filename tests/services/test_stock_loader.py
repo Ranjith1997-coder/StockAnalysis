@@ -1,7 +1,6 @@
 """Tests for services/common/stock_loader.py — Redis → Stock reconstruction."""
 import json
 import pandas as pd
-import pytest
 from unittest.mock import MagicMock
 
 from common.Stock import Stock
@@ -405,6 +404,21 @@ class TestLoadOptionsLiveFromRedis:
         assert ol[24000.0]["PE"]["oi"] == 55000
         assert 24500.0 in ol
         assert ol[24500.0]["CE"]["ltp"] == 80
+
+    def test_prefers_the_expiry_keyed_chain(self):
+        from services.common.stock_loader import load_options_live_from_redis
+        redis = _mock_redis_hgetall({
+            "data:options_agg:NIFTY": {"expiry": "2026-12-15"},
+            "data:options_live:NIFTY:2026-12-15": {
+                "24000_CE": json.dumps({"ltp": 111, "oi": 1}),
+            },
+            "data:options_live:NIFTY": {
+                "24000_CE": json.dumps({"ltp": 999, "oi": 1}),
+            },
+        })
+        stock = Stock("NIFTY", "NIFTY", is_index=True)
+        assert load_options_live_from_redis(redis, stock) is True
+        assert stock._tick_store.options_live[24000.0]["CE"]["ltp"] == 111
 
     def test_handles_malformed_key_skipped(self):
         from services.common.stock_loader import load_options_live_from_redis

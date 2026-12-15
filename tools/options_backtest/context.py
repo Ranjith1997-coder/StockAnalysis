@@ -108,6 +108,8 @@ class ReplayContext:
         ts_epoch = snapshot.ts.timestamp()
 
         self.redis.hset(f"data:options_live:{self.symbol}", mapping=live)
+        if expiry:
+            self.redis.hset(f"data:options_live:{self.symbol}:{str(expiry)[:10]}", mapping=live)
         self.redis.hset(f"data:options_agg:{self.symbol}", mapping={
             "last_updated": ts_epoch,
             "expiry": expiry,

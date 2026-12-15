@@ -106,7 +106,8 @@ def evaluate_symbol(symbol: str, model, redis, now: datetime) -> tuple[list, flo
     if tau <= 0:
         return [], None
 
-    options_live = redis.hgetall(f"data:options_live:{symbol}")
+    from services.common.redis_keys import load_options_live
+    options_live = load_options_live(redis, symbol, expiry)
     if not options_live:
         return [], None
 

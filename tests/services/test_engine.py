@@ -435,6 +435,21 @@ class TestEvaluatePosition:
         redis = self._redis(agg={"last_updated": str(now.timestamp())}, live={})
         assert evaluate_position(position, redis, now=now) is None
 
+    def test_skips_mtm_when_live_chain_is_another_expiry(self):
+        position = _position(expiry="2026-08-04")
+        now = datetime(2026, 7, 19, 10, 0)
+        live = {
+            "24000.0_PE": json.dumps({"ltp": 80.0}),
+            "23900.0_PE": json.dumps({"ltp": 60.0}),
+            "25000.0_CE": json.dumps({"ltp": 75.0}),
+            "25100.0_CE": json.dumps({"ltp": 54.0}),
+        }
+        redis = self._redis(
+            agg={"last_updated": str(now.timestamp()), "expiry": "2026-07-21"},
+            live=live,
+        )
+        assert evaluate_position(position, redis, now=now) is None
+
     def test_returns_open_position_when_no_exit_fires(self):
         position = _position(entry_credit=2900.0, expiry="2026-08-04")
         now = datetime(2026, 7, 19, 10, 0)

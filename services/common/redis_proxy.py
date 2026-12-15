@@ -71,6 +71,10 @@ class RedisProxy:
     def delete(self, *names: str) -> int:
         return self._client.delete(*names)
 
+    def copy(self, source: str, destination: str, replace: bool = False) -> bool:
+        """Redis COPY (metadata-cheap duplicate, used for the legacy alias)."""
+        return bool(self._client.copy(source, destination, replace=replace))
+
     def hincrby(self, name: str, key: str, amount: int = 1) -> int:
         return self._client.hincrby(name, key, amount)
 

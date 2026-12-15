@@ -17,7 +17,12 @@ Live chains exist for `LIVE_OPTIONS_INDICES` = NIFTY, BANKFUT, SENSEX
 
 ## Keys
 
-### `data:options_live:{SYM}` — hash, 1 s, no TTL
+### `data:options_live:{SYM}:{EXP}` — hash, 1 s, no TTL
+Authoritative live chain, keyed by its expiry. A legacy alias
+`data:options_live:{SYM}` is COPY-mirrored for consumers that do not know the
+expiry. **Price a position from the keyed hash of its own expiry**; if it is
+missing, reject/skip — never read another expiry's chain.
+
 Field `"{strike}_{CE|PE}"` → JSON:
 `ltp, bid, ask, oi, prev_oi, open_oi, has_oi, volume, buy_qty, sell_qty,
 timestamp, open, high, low, close, depth`, plus `delta, gamma, theta, vega,
@@ -92,8 +97,9 @@ oi_chain_history_json, iv_chart_history_json, oi_history_json`.
 
 ```bash
 redis-cli HGETALL data:options_agg:NIFTY
-redis-cli HKEYS data:options_live:NIFTY | head
-redis-cli HGET data:options_live:NIFTY "24000.0_CE"
+redis-cli HKEYS data:options_live:NIFTY:2026-12-15 | head
+redis-cli HGET data:options_live:NIFTY:2026-12-15 "24000.0_CE"
+redis-cli HGET data:options_agg:NIFTY expiry   # which keyed hash is live
 redis-cli --scan --pattern 'data:*NIFTY*'
 redis-cli HGETALL service:registry:market-data
 ```

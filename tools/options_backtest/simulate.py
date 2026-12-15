@@ -322,7 +322,8 @@ class Backtester:
             and (signal.position_id in (None, p.position_id))
         ]
         for position in matches:
-            options_live = redis.hgetall(f"data:options_live:{position.symbol}")
+            from services.common.redis_keys import load_options_live
+            options_live = load_options_live(redis, position.symbol, position.expiry)
             closed = engine.close_position(
                 position, signal.reason or "MANUAL", now=now.timestamp(),
                 options_live=options_live,

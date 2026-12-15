@@ -413,7 +413,8 @@ class Harness:
     def _check_leg_pricing(self) -> None:
         """Every open leg must be re-priced from the published chain, not stale."""
         for position in pt_main.load_open_positions(self.redis):
-            live = self.redis.hgetall(f"data:options_live:{position.symbol}")
+            from services.common.redis_keys import load_options_live
+            live = load_options_live(self.redis, position.symbol, position.expiry)
             for leg in position.legs:
                 key = pt_main.engine.option_field_key(leg.strike, leg.option_type)
                 raw = live.get(key)

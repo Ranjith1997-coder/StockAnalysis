@@ -170,6 +170,13 @@ def test_options_live_json_matches_schema(published, symbol) -> None:
     assert "bid" in sample and "ask" in sample
 
 
+def test_options_live_keyed_hash_matches_legacy_alias(published) -> None:
+    redis, _, _ = published
+    keyed = redis.hgetall("data:options_live:NIFTY:2026-11-25")
+    assert keyed, "expiry-keyed chain missing"
+    assert keyed == redis.hgetall("data:options_live:NIFTY")
+
+
 @pytest.mark.parametrize("symbol", ["NIFTY", "BANKNIFTY", "SENSEX"])
 def test_futures_fields_match_schema(published, symbol) -> None:
     redis, _, _ = published

@@ -209,11 +209,17 @@ def load_zerodha_from_redis(redis: RedisProxy, stock: Stock) -> bool:
 def load_options_live_from_redis(redis: RedisProxy, stock: Stock) -> bool:
     """Load live options tick data from Redis into Stock's TickStore.
 
-    Reads `data:options_live:{symbol}` hash (published by market-data service)
-    and populates `stock._tick_store.options_live` with per-strike
+    Reads the expiry-keyed hash ``data:options_live:{symbol}:{expiry}`` (the
+    chain's expiry from ``options_agg``), falling back to the legacy alias for
+    one release. Populates `stock._tick_store.options_live` with per-strike
     CE/PE tick dicts including gamma/oi from WS2 + Sensibull.
     """
-    raw = redis.hgetall(f"data:options_live:{stock.stock_symbol}")
+    from services.common.redis_keys import options_agg_key, load_options_live
+
+    expiry = stock._tick_store.options_aggregate.get("expiry")
+    if not expiry:
+        expiry = (redis.hgetall(options_agg_key(stock.stock_symbol)).get("expiry") or "")[:10]
+    raw = load_options_live(redis, stock.stock_symbol, expiry)
     if not raw:
         return False
 

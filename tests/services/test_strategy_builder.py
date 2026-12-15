@@ -228,13 +228,13 @@ class TestRedisFacingWrappers:
 
     def test_fetch_tick(self):
         redis = MagicMock()
-        redis.hget.return_value = json.dumps({"ltp": 84.6, "iv": 18.4})
+        redis.hgetall.return_value = {"24000.0_PE": json.dumps({"ltp": 84.6, "iv": 18.4})}
         tick = fetch_tick("NIFTY", 24000.0, "PE", redis)
         assert tick["ltp"] == 84.6
 
     def test_fetch_tick_missing_returns_none(self):
         redis = MagicMock()
-        redis.hget.return_value = None
+        redis.hgetall.return_value = {}
         assert fetch_tick("NIFTY", 24000.0, "PE", redis) is None
 
     def test_fetch_spot_reads_the_index_tick(self):
@@ -263,6 +263,13 @@ def _nifty_instruments():
     }
 
 
+def _live_hash(ticks: dict, extra_keys=None) -> dict:
+    """Expiry-keyed chain as it appears in Redis: key -> JSON tick."""
+    payload = {k: "{}" for k in (extra_keys or [])}
+    payload.update({k: json.dumps(v) for k, v in ticks.items()})
+    return payload
+
+
 class TestBuildPositionEndToEnd:
     def _redis(self, ticks: dict, expiry="2026-07-21", strike_gap_keys=None):
         redis = MagicMock()
@@ -271,13 +278,16 @@ class TestBuildPositionEndToEnd:
             if key.startswith("data:sensibull:"):
                 return json.dumps({"per_expiry_map": {expiry: {}}})
             if key.startswith("data:options_agg:"):
-                return "24500.0"
+                return expiry if field == "expiry" else "24500.0"
             if key.startswith("data:options_live:"):
                 return json.dumps(ticks[field]) if field in ticks else None
             return None
 
         redis.hget.side_effect = hget
-        redis.hgetall.return_value = {k: "{}" for k in (strike_gap_keys or ticks.keys())}
+        redis.hgetall.side_effect = lambda key: (
+            _live_hash(ticks, strike_gap_keys)
+            if key.startswith("data:options_live:") else {}
+        )
         return redis
 
     def _signal(self):
@@ -395,8 +405,9 @@ class TestBuildPositionEndToEnd:
             "25100.0_CE": {"ltp": 55.3, "iv": 17.0},
         }
         full_chain_keys = [f"{s}.0_CE" for s in range(23800, 25300, 50)]
-        # chain would pick 2026-07-28; PINN signal says 2026-07-21
-        redis = self._redis(ticks, expiry="2026-07-28", strike_gap_keys=full_chain_keys)
+        # live chain is the signal's expiry (a signal on another expiry is
+        # rejected by the chain guard, tested separately)
+        redis = self._redis(ticks, expiry="2026-07-21", strike_gap_keys=full_chain_keys)
         span = SpanCalculator(_nifty_instruments())
         signal = self._signal()
         signal.expiry = "2026-07-21"
@@ -444,6 +455,8 @@ class TestPopGate:
             if key.startswith("data:sensibull:"):
                 return json.dumps({"per_expiry_map": {"2026-07-21": {}}})
             if key.startswith("data:options_agg:"):
+                if field == "expiry":
+                    return "2026-07-21"
                 return "24500.0" if field == "atm_strike" else None
             if key.startswith("data:options_live:"):
                 return json.dumps(ticks[field]) if field in ticks else None
@@ -452,7 +465,7 @@ class TestPopGate:
         redis.hgetall.side_effect = lambda key: (
             {"atm_iv": "18.0", "dte_business": "2"}
             if key.startswith("data:options_agg:")
-            else {k: "{}" for k in ticks}
+            else _live_hash(ticks) if key.startswith("data:options_live:") else {}
         )
 
         span = SpanCalculator(_nifty_instruments())
@@ -480,13 +493,16 @@ class TestPopGate:
             if key.startswith("data:sensibull:"):
                 return json.dumps({"per_expiry_map": {"2026-07-21": {}}})
             if key.startswith("data:options_agg:"):
+                if field == "expiry":
+                    return "2026-07-21"
                 return "24500.0" if field == "atm_strike" else None
             if key.startswith("data:options_live:"):
                 return json.dumps(ticks[field]) if field in ticks else None
             return None
         redis.hget.side_effect = hget
         redis.hgetall.side_effect = lambda key: (
-            {"atm_iv": "18.0"} if key.startswith("data:options_agg:") else {}
+            {"atm_iv": "18.0"} if key.startswith("data:options_agg:")
+            else _live_hash(ticks) if key.startswith("data:options_live:") else {}
         )
 
         reasons: list[str] = []
@@ -556,13 +572,16 @@ class TestPhantomCreditGuard:
             if key.startswith("data:sensibull:"):
                 return json.dumps({"per_expiry_map": {"2026-12-29": {}}})
             if key.startswith("data:options_agg:"):
-                return "24500.0"
+                return "2026-12-29" if field == "expiry" else "24500.0"
             if key.startswith("data:options_live:"):
                 return json.dumps(ticks[field]) if field in ticks else None
             return None
 
         redis.hget.side_effect = hget
-        redis.hgetall.return_value = {k: "{}" for k in full_chain_keys}
+        redis.hgetall.side_effect = lambda key: (
+            _live_hash(ticks, full_chain_keys)
+            if key.startswith("data:options_live:") else {}
+        )
 
         signal = EntrySignal(strategy="CREDIT_SPREAD", symbol="NIFTY",
                              direction="BULLISH", sr_level=24_000.0)
@@ -585,13 +604,15 @@ class TestRejectionReasons:
                     return "{}"
                 return json.dumps({"per_expiry_map": {expiry: {}}})
             if key.startswith("data:options_agg:"):
-                return agg
+                return expiry if field == "expiry" else agg
             if key.startswith("data:options_live:"):
                 return json.dumps(ticks[field]) if field in ticks else None
             return None
         redis.hget.side_effect = hget
         keys = chain_keys if chain_keys is not None else list(ticks)
-        redis.hgetall.return_value = {k: "{}" for k in keys}
+        redis.hgetall.side_effect = lambda key: (
+            _live_hash(ticks, keys) if key.startswith("data:options_live:") else {}
+        )
         span = SpanCalculator(_nifty_instruments())
         reason: list[str] = []
         with patch.object(span, "calculate_margin", return_value=20_000.0):
@@ -606,6 +627,22 @@ class TestRejectionReasons:
     def test_missing_expiry_reports_no_expiry(self):
         position, reason = self._build({}, sensibull_empty=True)
         assert position is None and reason == ["no_expiry"]
+
+    def test_rejects_a_position_on_another_expiry(self):
+        ticks = {"24000.0_PE": {"ltp": 80, "iv": 18}}
+        signal = EntrySignal(strategy="IRON_CONDOR", symbol="NIFTY",
+                             expiry="2027-07-28",
+                             put_wall_strike=24_000.0, call_wall_strike=25_000.0)
+        position, reason = self._build(ticks, expiry="2026-07-21", signal=signal)
+        assert position is None and reason == ["no_live_chain_for_expiry"]
+
+    def test_rejects_when_the_chain_has_no_expiry(self):
+        ticks = {"24000.0_PE": {"ltp": 80, "iv": 18}}
+        signal = EntrySignal(strategy="IRON_CONDOR", symbol="NIFTY",
+                             expiry="2027-07-28",
+                             put_wall_strike=24_000.0, call_wall_strike=25_000.0)
+        position, reason = self._build(ticks, expiry="", signal=signal)
+        assert position is None and reason == ["no_chain_expiry"]
 
     def test_missing_tick_reports_illiquid_strike(self):
         ticks = {"24000.0_PE": {"ltp": 80, "iv": 18},

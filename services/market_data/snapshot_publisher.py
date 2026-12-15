@@ -23,6 +23,7 @@ if TYPE_CHECKING:
     from services.common.redis_proxy import RedisProxy
 
 import common.constants as constant
+from services.common.redis_keys import options_live_key
 from lib.logging_util import get_logger
 logger = get_logger("market-data")
 
@@ -112,6 +113,22 @@ class SnapshotPublisher:
         if stale:
             client.hdel(key, *stale)
 
+    def _mirror_alias(self, source: str, destination: str) -> None:
+        """Duplicate ``source`` to the legacy alias (COPY, or a copy fallback)."""
+        copy_fn = getattr(self._redis, "copy", None)
+        if not callable(copy_fn):
+            copy_fn = getattr(getattr(self._redis, "_client", None), "copy", None)
+        if callable(copy_fn):
+            try:
+                copy_fn(source, destination, replace=True)
+                return
+            except Exception as exc:
+                logger.debug("[publisher] COPY %s -> %s failed: %s",
+                             source, destination, exc)
+        payload = self._redis.hgetall(source)
+        if payload:
+            self._replace_hash_atomically(destination, payload)
+
     def _publish_options(self) -> None:
         for idx in self._index_objs:
             if idx.stock_symbol not in constant.LIVE_OPTIONS_INDICES:
@@ -133,7 +150,14 @@ class SnapshotPublisher:
                 tick_count = ts.tick_count
 
             if mapping:
-                self._replace_hash_atomically(f"data:options_live:{idx.stock_symbol}", mapping)
+                expiry = str(agg.get("expiry") or "")[:10]
+                key = options_live_key(idx.stock_symbol, expiry) if expiry \
+                    else options_live_key(idx.stock_symbol)
+                self._replace_hash_atomically(key, mapping)
+                if expiry:
+                    # Legacy alias for the consumers that do not know an expiry
+                    # yet (notifications). COPY is metadata-cheap vs a second HSET.
+                    self._mirror_alias(key, options_live_key(idx.stock_symbol))
 
             if agg.get("last_updated", 0) > 0:
                 agg_mapping = {}

@@ -251,8 +251,9 @@ def resolve_expiry(signal: EntrySignal, mode: str, redis, today: date) -> str:
     return fetch_expiry(signal.symbol, mode, redis, today=today)
 
 
-def fetch_strike_gap(symbol: str, redis) -> float:
-    raw = redis.hgetall(f"data:options_live:{symbol}")
+def fetch_strike_gap(symbol: str, redis, expiry: str | None = None) -> float:
+    from services.common.redis_keys import load_options_live
+    raw = load_options_live(redis, symbol, expiry)
     return compute_strike_gap(list(raw.keys()) if raw else [])
 
 
@@ -278,8 +279,12 @@ def fetch_spot(symbol: str, redis) -> Optional[float]:
     return spot if spot > 0 else None
 
 
-def fetch_tick(symbol: str, strike: float, option_type: str, redis) -> Optional[dict]:
-    raw = redis.hget(f"data:options_live:{symbol}", f"{float(strike)}_{option_type}")
+def fetch_tick(symbol: str, strike: float, option_type: str, redis,
+               expiry: str | None = None) -> Optional[dict]:
+    from services.common.redis_keys import load_options_live
+    raw = load_options_live(redis, symbol, expiry).get(
+        f"{float(strike)}_{option_type}"
+    )
     if not raw:
         return None
     try:
@@ -324,15 +329,28 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
     if not expiry:
         logger.warning(f"[strategy_builder] No expiry available for {symbol}")
         return _reject("no_expiry")
+
+    from services.common.redis_keys import chain_expiry as read_chain_expiry
+    live_expiry = read_chain_expiry(redis, symbol)
+    if not live_expiry:
+        logger.warning(f"[strategy_builder] {symbol}: no expiry on options_agg")
+        return _reject("no_chain_expiry")
+    if live_expiry[:10] != expiry[:10]:
+        logger.info(f"[strategy_builder] {symbol} | SOURCE expiry={expiry} but live "
+                    f"chain is {live_expiry} — refusing to price from another contract")
+        return _reject("no_live_chain_for_expiry")
+
     if expiry == now.date().isoformat() and now.time() >= EXPIRY_DAY_ENTRY_CUTOFF:
         logger.debug(f"[strategy_builder] {symbol} | SOURCE expiry={expiry} — expiry day after "
                      f"{EXPIRY_DAY_ENTRY_CUTOFF:%H:%M}, no new entries")
         return _reject("expiry_cutoff")
 
-    strike_gap = fetch_strike_gap(symbol, redis)
+    strike_gap = fetch_strike_gap(symbol, redis, expiry)
     atm_strike = fetch_atm_strike(symbol, redis)
     if details is not None:
         details["spot"] = fetch_spot(symbol, redis) or atm_strike
+        details["chain_expiry"] = live_expiry
+        details["expiry"] = expiry
 
     gate_pop = _min_pop_from_env() if min_pop is None else max(0.0, min_pop)
     if (gate_pop > 0 and signal.strategy in ("IRON_CONDOR", "STRANGLE")
@@ -373,7 +391,7 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
 
     filled_legs: list[FilledLeg] = []
     for planned in planned_legs:
-        tick = fetch_tick(symbol, planned.strike, planned.option_type, redis)
+        tick = fetch_tick(symbol, planned.strike, planned.option_type, redis, expiry)
         if tick is None:
             logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — illiquid strike "
                         f"{planned.strike}{planned.option_type}")

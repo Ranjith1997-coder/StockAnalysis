@@ -411,7 +411,8 @@ def pinn_signal_consumer(redis):
 
 
 def _close_at_market(redis, position: PaperPosition, reason: str) -> bool:
-    options_live = redis.hgetall(f"data:options_live:{position.symbol}")
+    from services.common.redis_keys import load_options_live
+    options_live = load_options_live(redis, position.symbol, position.expiry)
     if options_live:
         engine.update_leg_premiums(position, options_live)
     engine.close_position(position, reason, now=time.time(), options_live=options_live)
@@ -672,7 +673,8 @@ def close_invalid_structures(redis, now: datetime) -> int:
         max_loss = engine.compute_max_loss(position)
         if max_loss is None or max_loss > 0:
             continue
-        options_live = redis.hgetall(f"data:options_live:{position.symbol}")
+        from services.common.redis_keys import load_options_live
+        options_live = load_options_live(redis, position.symbol, position.expiry)
         result = engine.close_position(position, "INVALID_STRUCTURE",
                                        now=now.timestamp(), options_live=options_live)
         if persist_closed_position(redis, result):
@@ -695,7 +697,8 @@ def square_off_stale_intraday(redis, now: datetime) -> int:
     for position in load_open_positions(redis):
         if position.mode != "intraday":
             continue
-        options_live = redis.hgetall(f"data:options_live:{position.symbol}")
+        from services.common.redis_keys import load_options_live
+        options_live = load_options_live(redis, position.symbol, position.expiry)
         result = engine.close_position(position, "SQUARE_OFF",
                                        now=now.timestamp(), options_live=options_live)
         if persist_closed_position(redis, result):

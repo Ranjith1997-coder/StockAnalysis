@@ -451,7 +451,19 @@ def evaluate_position(position: PaperPosition, redis, now: Optional[datetime] = 
         logger.debug(f"[engine] Skipping MTM for {position.symbol} — stale/missing agg data")
         return None
 
-    options_live = redis.hgetall(f"data:options_live:{position.symbol}")
+    from services.common.redis_keys import load_options_live
+
+    chain_expiry = str(options_agg.get("expiry") or "")[:10]
+    position_expiry = str(getattr(position, "expiry", "") or "")[:10]
+    if chain_expiry and position_expiry and chain_expiry != position_expiry:
+        logger.warning(
+            f"[engine] {position.symbol} {position.position_id}: live chain is "
+            f"{chain_expiry} but position is {position_expiry} — skipping MTM "
+            f"(refusing to price another contract)"
+        )
+        return None
+
+    options_live = load_options_live(redis, position.symbol, position_expiry or None)
     if not options_live:
         logger.debug(f"[engine] Skipping MTM for {position.symbol} — empty options_live (race)")
         return None

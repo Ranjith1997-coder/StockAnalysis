@@ -9,7 +9,6 @@ Used by:
 
 from __future__ import annotations
 
-import json
 import pandas as pd
 from redis.asyncio import Redis
 from typing import TYPE_CHECKING
@@ -93,7 +92,10 @@ class StockProxy:
 
     @staticmethod
     async def get_options_live(redis: Redis, symbol: str) -> dict:
-        raw = await redis.hgetall(f"data:options_live:{symbol}")
+        expiry = (await redis.hget(f"data:options_agg:{symbol}", "expiry") or "")[:10]
+        raw = await redis.hgetall(f"data:options_live:{symbol}:{expiry}") if expiry else {}
+        if not raw:
+            raw = await redis.hgetall(f"data:options_live:{symbol}")
         options_live = {}
         for key, value in raw.items():
             parts = key.rsplit("_", 1)

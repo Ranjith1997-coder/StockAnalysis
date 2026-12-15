@@ -85,12 +85,15 @@ class TestSnapshotPublisherAtomic:
         pub = SnapshotPublisher(redis, [], [_index_with_options()])
         pub._publish_options()
         redis.pipeline.assert_called_once_with(transaction=True)
-        pipe.delete.assert_called_once_with("data:options_live:NIFTY")
+        keyed = "data:options_live:NIFTY:2026-11-25"
+        pipe.delete.assert_called_once_with(keyed)
         key, = pipe.hset.call_args.args
         mapping = pipe.hset.call_args.kwargs["mapping"]
-        assert key == "data:options_live:NIFTY"
+        assert key == keyed
         assert json.loads(mapping["24000.0_CE"])["open_oi"] == 1000
         pipe.execute.assert_called_once()
+        # the legacy alias is a COPY of the expiry-keyed hash
+        redis.copy.assert_called_once_with(keyed, "data:options_live:NIFTY", replace=True)
         # never a bare (non-transactional) DELETE on the live hash
         redis.delete.assert_not_called()
 
