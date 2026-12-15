@@ -153,7 +153,8 @@ REGISTRY_OPTIONAL = frozenset({
     "ws1_ticks", "ws2_ticks", "ws1_watchdog_reconnects",
     "ws2_watchdog_reconnects", "ws_watchdog_state", "ws_watchdog_last_reason",
     "ws_watchdog_last_action_at", "ws_watchdog_mode", "tick_processor_alive",
-    "tick_queue_depth",
+    "tick_queue_depth", "chain_expiry_NIFTY", "chain_expiry_BANKNIFTY",
+    "chain_expiry_SENSEX", "contract_rolls",
     "total_confluences", "cycle_count", "last_cycle", "last_cycle_time",
     "uptime", "memory_mb", "cpu_pct", "queues", "mode", "consumer",
 })

@@ -620,6 +620,22 @@ def main():
         watchdog.config.mode, watchdog.config.enabled,
     )
 
+    # 7c. Daily contract roll (expiry-aware chain)
+    from services.market_data.contract_roller import ContractRoller
+    from lib.notification.Notification import TELEGRAM_NOTIFICATIONS
+
+    stock_by_symbol = {
+        obj.stock_symbol: obj
+        for obj in shared.app_ctx.index_token_obj_dict.values()
+    }
+    roller = ContractRoller(
+        tm, registry, master, redis,
+        stock_by_symbol=stock_by_symbol,
+        notifier=TELEGRAM_NOTIFICATIONS.send_notification,
+    )
+    roller.start()
+    logger.info("[market-data] Contract roller started")
+
     # 8. Subscribe option tokens after first equity ticks arrive
     def _subscribe_options_later():
         time.sleep(5)
@@ -673,6 +689,8 @@ def main():
         heartbeat_counter += 1
 
     # ── Shutdown ────────────────────────────────────────────────────────────
+    if "roller" in locals():
+        roller.stop()
     if "watchdog" in locals():
         watchdog.stop()
     if "recorder" in locals():
