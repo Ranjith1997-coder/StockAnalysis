@@ -14,6 +14,7 @@ Checks (see docs/testing-strategy.md T6):
     services        every unit active
     heartbeats      registry present, status != shutdown, heartbeat age < TTL
     options_agg     fresh within 10 s during market hours (per live index)
+    ws_ticks        per-socket tick age and watchdog state during market hours
     ws2_subs        <= WS_MAX_OPTION_SUBSCRIPTIONS (the 2026-11-23 incident)
     capture         today's manifest exists and files > 0
     errors          no Traceback in the last 5 minutes of any service journal
@@ -51,6 +52,8 @@ UNITS = [
 
 LIVE_INDICES = ("NIFTY", "BANKNIFTY", "SENSEX")
 WS_LIMIT = 480
+WS1_TICK_LIMIT = 150           # watchdog stall (90 s) + heartbeat/poll slack
+WS2_TICK_LIMIT = 240           # watchdog stall (180 s) + slack
 MAX_HEARTBEAT_AGE = 120        # seconds; a writer beating every 60 s must be well inside
 CLOCK_SKEW_TOLERANCE = 15      # laptop vs server NTP drift, seconds
 MARKET_OPEN = dtime(9, 15)
@@ -239,6 +242,57 @@ def check_ws2_subs() -> list[Check]:
     )]
 
 
+def check_ws_ticks() -> list[Check]:
+    """Watchdog telemetry: a connected socket can still stop delivering ticks."""
+    now = _now_ist()
+    if not in_market_hours(now):
+        reason = ("holiday" if not _is_trading_day(now.date())
+                  else "outside market hours")
+        return [Check("ws_ticks", True, f"skipped ({reason})")]
+    key = "service:registry:market-data"
+    now_ts = now.timestamp()
+    raw = redis_cli("HGET", key, "ws1_last_tick")
+    try:
+        age1 = now_ts - float(raw)
+    except ValueError:
+        return [Check("ws_ticks:ws1", False, f"missing/unreadable ws1_last_tick {raw!r}")]
+    checks = [Check(
+        "ws_ticks:ws1",
+        -CLOCK_SKEW_TOLERANCE <= age1 <= WS1_TICK_LIMIT,
+        f"age={age1:.0f}s (limit {WS1_TICK_LIMIT}s)",
+    )]
+    subs_raw = redis_cli("HGET", key, "ws2_subs")
+    try:
+        subs = int(subs_raw)
+    except ValueError:
+        subs = 0
+    if subs > 0:
+        raw2 = redis_cli("HGET", key, "ws2_last_tick")
+        try:
+            age2 = now_ts - float(raw2)
+        except ValueError:
+            checks.append(Check(
+                "ws_ticks:ws2", False,
+                f"unreadable ws2_last_tick {raw2!r} ({subs} subs)",
+            ))
+        else:
+            checks.append(Check(
+                "ws_ticks:ws2",
+                -CLOCK_SKEW_TOLERANCE <= age2 <= WS2_TICK_LIMIT,
+                f"age={age2:.0f}s (limit {WS2_TICK_LIMIT}s, {subs} subs)",
+            ))
+    else:
+        checks.append(Check("ws_ticks:ws2", True, "skipped (no options subs)"))
+    state = redis_cli("HGET", key, "ws_watchdog_state").strip() or "missing"
+    checks.append(Check("ws_watchdog:state", state != "degraded", state))
+    alive = redis_cli("HGET", key, "tick_processor_alive").strip().lower()
+    checks.append(Check(
+        "ws_watchdog:processor", alive in ("true", ""),
+        alive or "missing",
+    ))
+    return checks
+
+
 def _unit_start_epoch(unit: str) -> float | None:
     """Wall-clock epoch when systemd last started ``unit`` (None if unknown)."""
     code, out = ssh(
@@ -338,6 +392,7 @@ def run() -> list[Check]:
         check_options_fresh,
         check_sensibull_auth,
         check_sensibull_fresh,
+        check_ws_ticks,
         check_ws2_subs,
         check_capture,
         check_recent_errors,

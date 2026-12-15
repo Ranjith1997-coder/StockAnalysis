@@ -147,7 +147,12 @@ REGISTRY_REQUIRED = frozenset({"name", "pid", "status", "last_heartbeat", "versi
 REGISTRY_OPTIONAL = frozenset({
     "commit", "dirty", "worker", "ws_order_statuses", "ws1_connected",
     "ws2_connected", "ws1_subs", "ws2_subs", "ws2_reconnects",
-    "sensibull_feeds", "last_equity_tick", "tick_count", "models",
+    "sensibull_feeds", "last_equity_tick", "last_options_tick", "tick_count", "models",
+    "ws1_last_tick", "ws2_last_tick", "ws1_tick_age", "ws2_tick_age",
+    "ws1_ticks", "ws2_ticks", "ws1_watchdog_reconnects",
+    "ws2_watchdog_reconnects", "ws_watchdog_state", "ws_watchdog_last_reason",
+    "ws_watchdog_last_action_at", "ws_watchdog_mode", "tick_processor_alive",
+    "tick_queue_depth",
     "total_confluences", "cycle_count", "last_cycle", "last_cycle_time",
     "uptime", "memory_mb", "cpu_pct", "queues", "mode", "consumer",
 })

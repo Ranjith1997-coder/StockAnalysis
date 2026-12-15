@@ -82,6 +82,7 @@ class FakeAppCtx:
         self.correlator = None
         self.narrator = None
         self.last_equity_tick_time = 0.0
+        self.last_options_tick_time = 0.0
         self.llm_budget_warned = False
         self.options_source = "zerodha"
         self.sensibull_feed = None

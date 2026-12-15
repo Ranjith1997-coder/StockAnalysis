@@ -72,6 +72,17 @@ class ZerodhaTickerManager:
         self._tick_count = 0
         self._options_subscribed_once = False
 
+        # Watchdog support: per-socket liveness and serialized reconnects.
+        self._ws_lock = threading.RLock()
+        self._last_tick_mono = {"ws1": 0.0, "ws2": 0.0}
+        self._last_tick_wall = {"ws1": 0.0, "ws2": 0.0}
+        self._tick_totals = {"ws1": 0, "ws2": 0}
+        self._connected_since_mono = {"ws1": 0.0, "ws2": 0.0}
+        self._socket_reconnecting = {"ws1": False, "ws2": False}
+        self._ws_reconnect_counts = {"ws1": 0, "ws2": 0}
+        self._refresh_in_progress = False
+        self._refresh_finished_mono = 0.0
+
         self._last_atm: dict = {}
         self._last_aggregate_time: dict = defaultdict(float)
 
@@ -115,7 +126,7 @@ class ZerodhaTickerManager:
         self._kt_base.on_connect = self.on_connect_base
         self._kt_base.on_close = self.on_close_base
         self._kt_base.on_error = self.on_error_base
-        self._kt_base.on_ticks = self.on_ticks
+        self._kt_base.on_ticks = self.on_ticks_ws1
         self._kt_base.on_reconnect = self.on_reconnect_base
         self._kt_base.on_noreconnect = self.on_noreconnect_base
 
@@ -125,12 +136,16 @@ class ZerodhaTickerManager:
         self._kt_options.on_connect = self.on_connect_options
         self._kt_options.on_close = self.on_close_options
         self._kt_options.on_error = self.on_error_options
-        self._kt_options.on_ticks = self.on_ticks
+        self._kt_options.on_ticks = self.on_ticks_ws2
         self._kt_options.on_reconnect = self.on_reconnect_options
         self._kt_options.on_noreconnect = self.on_noreconnect_options
 
     def connect(self):
         """Connect both WS (base + options). Returns True if base connected."""
+        with self._ws_lock:
+            return self._connect_locked()
+
+    def _connect_locked(self):
         try:
             self._init_kite_ticker_base()
             self._kt_base.connect(threaded=True)
@@ -160,6 +175,10 @@ class ZerodhaTickerManager:
             return False
 
     def close_connection(self):
+        with self._ws_lock:
+            self._close_connection_locked()
+
+    def _close_connection_locked(self):
         for kt, label in [(self._kt_base, "base"), (self._kt_options, "options")]:
             if kt:
                 try:
@@ -169,42 +188,185 @@ class ZerodhaTickerManager:
                     logger.warning(f"Error closing WS {label}: {e}")
         self._base_connected = False
         self._options_connected = False
+        self._connected_since_mono["ws1"] = 0.0
+        self._connected_since_mono["ws2"] = 0.0
         self.is_enctoken_updated = False
 
     def update_enctoken(self, new_enctoken):
-        self.encToken = new_enctoken
-
-        # Stop the tick processor and wait for it to exit BEFORE closing WS.
-        # close_connection() fires on_close_base() → signal_tick_processor_stop()
-        # on the same thread, but the processor thread won't notice the flag
-        # until its tick_queue.get(timeout=1) returns.  If we then call
-        # connect() → on_connect_base() → start_tick_processor() before the
-        # old thread has exited, start_tick_processor() sees the old thread
-        # alive and returns early — leaving stop_processor=True and no new
-        # thread.  By stopping + joining here we guarantee the old thread is
-        # dead before the new WS fires on_connect.
-        self.stop_tick_processor()
-
-        # Drain any stale ticks left in the queue from the old WS session
-        # so they don't get routed to Stock objects after the reconnect.
-        while not self.tick_queue.empty():
+        with self._ws_lock:
+            self._refresh_in_progress = True
             try:
-                self.tick_queue.get_nowait()
-            except queue.Empty:
-                break
+                return self._reconnect_both_locked(
+                    new_enctoken, drain=True, reason="enctoken",
+                )
+            finally:
+                self._refresh_in_progress = False
+                self._refresh_finished_mono = time.monotonic()
 
-        self.close_connection()
+    def _reconnect_both_locked(self, new_token, *, drain, reason):
+        if new_token:
+            self.encToken = new_token
+        # Stop + join before closing so on_connect_base cannot see the old
+        # processor thread still alive and skip starting a replacement.
+        self.stop_tick_processor()
+        if drain:
+            while not self.tick_queue.empty():
+                try:
+                    self.tick_queue.get_nowait()
+                except queue.Empty:
+                    break
+        self._close_connection_locked()
         self._init_kite_ticker_base()
         self._init_kite_ticker_options()
-        logger.info("Enctoken updated for both WebSockets — reconnecting...")
+        logger.info("[ZerodhaWS] reconnecting both sockets (reason=%s)", reason)
+        ok = False
         try:
             self._kt_base.connect(threaded=True)
             if self._needs_options_ws():
                 self._kt_options.connect(threaded=True)
-            logger.info("Enctoken updated — WebSockets reconnected successfully")
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                if self._base_connected and (
+                    not self._needs_options_ws() or self._options_connected
+                ):
+                    break
+                time.sleep(0.1)
+            ok = self._base_connected
         except Exception as e:
-            logger.error(f"Enctoken updated — WebSocket reconnect failed: {e}")
-        self.is_enctoken_updated = True
+            logger.error("[ZerodhaWS] reconnect both failed (reason=%s): %s", reason, e)
+        if new_token:
+            self.is_enctoken_updated = ok
+        if ok:
+            self._ws_reconnect_counts["ws1"] += 1
+            if self._needs_options_ws() and self._options_connected:
+                self._ws_reconnect_counts["ws2"] += 1
+        self._refresh_finished_mono = time.monotonic()
+        logger.info("[ZerodhaWS] reconnect both finished (reason=%s ok=%s)", reason, ok)
+        return ok
+
+    def force_reconnect_ws1(self, reason="watchdog"):
+        with self._ws_lock:
+            if self._refresh_in_progress or self._is_reauthing:
+                logger.info("[ZerodhaWS] reconnect ws1 skipped while auth refresh runs")
+                return False
+            self._socket_reconnecting["ws1"] = True
+            ok = False
+            try:
+                self.stop_tick_processor()
+                old = self._kt_base
+                self._kt_base = None
+                if old:
+                    try:
+                        old.close()
+                    except Exception as e:
+                        logger.debug("[ZerodhaWS] ws1 close failed: %s", e)
+                self._base_connected = False
+                self._init_kite_ticker_base()
+                self._kt_base.connect(threaded=True)
+                deadline = time.time() + 15
+                while time.time() < deadline and not self._base_connected:
+                    time.sleep(0.1)
+                ok = self._base_connected
+            except Exception as e:
+                logger.error("[ZerodhaWS] ws1 reconnect failed: %s", e)
+            finally:
+                self._socket_reconnecting["ws1"] = False
+            if ok:
+                self._ws_reconnect_counts["ws1"] += 1
+            logger.info("[ZerodhaWS] ws1 reconnect reason=%s ok=%s", reason, ok)
+            return ok
+
+    def force_reconnect_ws2(self, reason="watchdog"):
+        with self._ws_lock:
+            if self._refresh_in_progress or self._is_reauthing:
+                logger.info("[ZerodhaWS] reconnect ws2 skipped while auth refresh runs")
+                return False
+            self._socket_reconnecting["ws2"] = True
+            ok = False
+            try:
+                old = self._kt_options
+                self._kt_options = None
+                if old:
+                    try:
+                        old.close()
+                    except Exception as e:
+                        logger.debug("[ZerodhaWS] ws2 close failed: %s", e)
+                self._options_connected = False
+                self._init_kite_ticker_options()
+                self._kt_options.connect(threaded=True)
+                deadline = time.time() + 15
+                while time.time() < deadline and not self._options_connected:
+                    time.sleep(0.1)
+                ok = self._options_connected
+            except Exception as e:
+                logger.error("[ZerodhaWS] ws2 reconnect failed: %s", e)
+            finally:
+                self._socket_reconnecting["ws2"] = False
+            if ok:
+                self._ws_reconnect_counts["ws2"] += 1
+            logger.info("[ZerodhaWS] ws2 reconnect reason=%s ok=%s", reason, ok)
+            return ok
+
+    def force_reconnect_both(self, reason="watchdog"):
+        with self._ws_lock:
+            if self._refresh_in_progress or self._is_reauthing:
+                logger.info("[ZerodhaWS] reconnect both skipped while auth refresh runs")
+                return False
+            return self._reconnect_both_locked(None, drain=False, reason=reason)
+
+    def restart_tick_processor(self):
+        with self._ws_lock:
+            self.start_tick_processor()
+            return bool(self.processor_thread and self.processor_thread.is_alive())
+
+    def socket_health(self):
+        now = time.monotonic()
+
+        def snapshot(name, connected, ticker, expected):
+            last = self._last_tick_mono[name]
+            since = self._connected_since_mono[name]
+            reference = max(last, since)
+            age = (now - reference) if reference > 0 else None
+            subs = 0
+            try:
+                if ticker:
+                    subs = len(ticker.subscribed_tokens)
+            except Exception as e:
+                logger.debug("[ZerodhaWS] could not read subscriptions: %s", e)
+                subs = 0
+            return {
+                "connected": bool(connected),
+                "expected": bool(expected),
+                "age_s": age,
+                "subs": subs,
+                "reconnecting": bool(self._socket_reconnecting[name]),
+                "last_tick": self._last_tick_wall[name],
+                "ticks": self._tick_totals[name],
+                "reconnects": self._ws_reconnect_counts[name],
+            }
+
+        return {
+            "ws1": snapshot("ws1", self._base_connected, self._kt_base, True),
+            "ws2": snapshot(
+                "ws2", self._options_connected, self._kt_options,
+                self._needs_options_ws(),
+            ),
+            "processor_alive": bool(
+                self.processor_thread and self.processor_thread.is_alive()
+            ),
+            "queue_depth": self.tick_queue.qsize(),
+            "tick_count": self._tick_count,
+            "refresh_in_progress": bool(
+                self._refresh_in_progress or self._is_reauthing
+            ),
+            "refresh_finished_mono": self._refresh_finished_mono or None,
+            "last_equity_tick": getattr(
+                shared.app_ctx, "last_equity_tick_time", 0.0,
+            ),
+            "last_options_tick": getattr(
+                shared.app_ctx, "last_options_tick_time", 0.0,
+            ),
+        }
 
     def refresh_enctoken(self, twofa):
         new_enctoken = self.get_new_enctoken(twofa)
@@ -543,6 +705,7 @@ class ZerodhaTickerManager:
 
     def on_connect_base(self, ws, response):
         self._base_connected = True
+        self._connected_since_mono["ws1"] = time.monotonic()
         logger.info(f"WS1 (base) connected. Response: {response}")
 
         index_tokens = list(shared.app_ctx.index_token_obj_dict.keys())
@@ -570,6 +733,7 @@ class ZerodhaTickerManager:
 
     def on_close_base(self, ws, code, reason):
         self._base_connected = False
+        self._connected_since_mono["ws1"] = 0.0
         logger.info(f"WS1 (base) closed. Code: {code}, Reason: {reason}")
         self.signal_tick_processor_stop()
 
@@ -599,6 +763,7 @@ class ZerodhaTickerManager:
 
     def on_connect_options(self, ws, response):
         self._options_connected = True
+        self._connected_since_mono["ws2"] = time.monotonic()
         logger.info(f"WS2 (options) connected. Response: {response}")
         # On initial startup, option subscription is deferred to
         # _subscribe_options_later() in main.py (waits for WS1 index ticks
@@ -616,6 +781,7 @@ class ZerodhaTickerManager:
 
     def on_close_options(self, ws, code, reason):
         self._options_connected = False
+        self._connected_since_mono["ws2"] = 0.0
         logger.info(f"WS2 (options) closed. Code: {code}, Reason: {reason}")
 
     def on_error_options(self, ws, code, reason):
@@ -645,10 +811,26 @@ class ZerodhaTickerManager:
     # ─── Shared Callbacks ──────────────────────────────────────────────
 
     def on_ticks(self, ws, ticks):
-        import time
-        import common.shared as shared
-        logger.debug(f"Received {len(ticks)} ticks")
-        shared.app_ctx.last_equity_tick_time = time.time()
+        """Backward-compatible alias for WS1 ticks (tests and external hooks)."""
+        self._ingest_ticks("ws1", ticks)
+
+    def on_ticks_ws1(self, ws, ticks):
+        self._ingest_ticks("ws1", ticks)
+
+    def on_ticks_ws2(self, ws, ticks):
+        self._ingest_ticks("ws2", ticks)
+
+    def _ingest_ticks(self, socket, ticks):
+        now_mono = time.monotonic()
+        now_wall = time.time()
+        self._last_tick_mono[socket] = now_mono
+        self._last_tick_wall[socket] = now_wall
+        self._tick_totals[socket] += len(ticks)
+        if socket == "ws1":
+            shared.app_ctx.last_equity_tick_time = now_wall
+        else:
+            shared.app_ctx.last_options_tick_time = now_wall
+        logger.debug("Received %d ticks (%s)", len(ticks), socket)
         for tick in ticks:
             try:
                 self.tick_queue.put_nowait(tick)

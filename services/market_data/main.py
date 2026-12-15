@@ -52,6 +52,7 @@ from services.common.redis_proxy import RedisProxy
 from services.market_data.snapshot_publisher import SnapshotPublisher
 from services.market_data.chain_recorder import ChainRecorder
 from services.market_data.signal_publisher import RedisSignalBus
+from services.market_data.ws_watchdog import SocketWatchdog
 from services.common.metrics import set_stock, incr_system, set_system
 
 # ── Lazy imports (heavy deps) ──────────────────────────────────────────────
@@ -416,6 +417,14 @@ def _update_heartbeat(redis: RedisProxy, tm: ZerodhaTickerManager,
     if shared.app_ctx.sensibull_feed:
         sensibull_count = len(shared.app_ctx.sensibull_feed)
 
+    health = tm.socket_health() if hasattr(tm, "socket_health") else {}
+    ws1_health = health.get("ws1", {})
+    ws2_health = health.get("ws2", {})
+
+    def _age(field: dict) -> str:
+        value = field.get("age_s")
+        return f"{value:.1f}" if value is not None else ""
+
     redis.hset("service:registry:market-data", mapping={
         "name": "market-data",
         "pid": str(os.getpid()),
@@ -427,7 +436,18 @@ def _update_heartbeat(redis: RedisProxy, tm: ZerodhaTickerManager,
         "ws2_subs": str(ws2_subs),
         "ws2_reconnects": str(ws2_reconnects),
         "sensibull_feeds": str(sensibull_count),
-        "last_equity_tick": str(shared.app_ctx.last_equity_tick_time),
+        "last_equity_tick": str(getattr(shared.app_ctx, "last_equity_tick_time", 0.0)),
+        "last_options_tick": str(getattr(shared.app_ctx, "last_options_tick_time", 0.0)),
+        "ws1_last_tick": str(ws1_health.get("last_tick", 0.0)),
+        "ws2_last_tick": str(ws2_health.get("last_tick", 0.0)),
+        "ws1_tick_age": _age(ws1_health),
+        "ws2_tick_age": _age(ws2_health),
+        "ws1_ticks": str(ws1_health.get("ticks", 0)),
+        "ws2_ticks": str(ws2_health.get("ticks", 0)),
+        "ws1_watchdog_reconnects": str(ws1_health.get("reconnects", 0)),
+        "ws2_watchdog_reconnects": str(ws2_health.get("reconnects", 0)),
+        "tick_processor_alive": str(health.get("processor_alive", True)),
+        "tick_queue_depth": str(health.get("queue_depth", 0)),
         "tick_count": str(tm._tick_count),
         "version": _BUILD_LABEL,
         "commit": _GIT_COMMIT,
@@ -543,6 +563,14 @@ def main():
     else:
         logger.error("[market-data] WS connect failed — will retry on enctoken refresh")
 
+    # 7b. WebSocket liveness watchdog
+    watchdog = SocketWatchdog(tm, redis)
+    watchdog.start()
+    logger.info(
+        "[market-data] WS watchdog started (mode=%s, enabled=%s)",
+        watchdog.config.mode, watchdog.config.enabled,
+    )
+
     # 8. Subscribe option tokens after first equity ticks arrive
     def _subscribe_options_later():
         time.sleep(5)
@@ -596,6 +624,8 @@ def main():
         heartbeat_counter += 1
 
     # ── Shutdown ────────────────────────────────────────────────────────────
+    if "watchdog" in locals():
+        watchdog.stop()
     if "recorder" in locals():
         recorder.stop()
 

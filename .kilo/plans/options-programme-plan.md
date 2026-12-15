@@ -203,6 +203,25 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-15 — Full sequential code review and institutional-grade plan
+  written: [`docs/institutional-roadmap.md`](../../docs/institutional-roadmap.md).
+  21 findings, including P0s: no daily expiry roll in market-data (stale-expiry
+  days), expiry-less `data:options_live` keys used for pricing and MTM, capture
+  pruned after 180 days, LTP marks with no per-leg quote age. It replaces the
+  sequencing of Milestones 3–8 with Phase 0 integrity → data platform →
+  own pricing/surface (forward, Black-76 IV, business-time τ, SVI/SSVI) →
+  forecasts (HAR-RV, VRP, trend-day probability, FHS distribution) → EV-based
+  decision engine → Greek/scenario/ES risk → execution. It adds promotion
+  gates (DSR/PBO, shadow, paper) and model governance. New owner decisions
+  D8–D14 (D8: official Kite Connect API).
+- 2026-12-15 — WS liveness watchdog implemented (not deployed): per-socket
+  tick timestamps, pure policy (`lib/zerodha/ws_watchdog.py`), watchdog thread
+  in market-data, `_ws_lock` + `force_reconnect_ws1/ws2/both`, processor
+  restart cooldown, registry fields, smoke `ws_ticks` check. Default mode
+  `observe`; flip `WS_WATCHDOG_MODE=enforce` after one clean session. Tests:
+  17 policy, 7 manager, 6 integration, 4 smoke-check; full PR layer suite
+  green. Found and fixed the shared-`on_ticks` masking bug and the premature
+  `is_enctoken_updated` flag.
 - 2026-12-14 — Week (Dec 7-11, complete captures) measured: 13 trades,
   4 wins (31%), **−₹3,967** — NIFTY IC −2,548 (6 trades), BANKNIFTY
   CREDIT_SPREAD −1,302 (3, zero wins), SENSEX IC −117 (4). Gate decisions:
@@ -286,6 +305,7 @@ live execution — the box currently has no runtime protection.
 
 ## Related documents
 
+- [`docs/institutional-roadmap.md`](../../docs/institutional-roadmap.md) — institutional-grade assessment, findings and phased plan (supersedes the M3–M8 sequencing above)
 - [`options-indicators-roadmap.md`](./options-indicators-roadmap.md) — task-level specs (I/M/O/S/X items)
 - `docs/pinn-volatility-engine.md` — PINN model status and experiment log
 - `docs/PAPER_TRADING_DESIGN.md` — paper trading design

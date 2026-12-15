@@ -33,8 +33,10 @@ class AppContext:
         self.signal_bus: Optional[SignalBus] = None
         self.correlator: Optional[SignalCorrelator] = None
         self.narrator: Optional[MarketNarrator] = None
-        # Feed health: wall-clock time of last equity tick received
+        # Feed health: wall-clock time of last tick per socket.
+        # Equity is WS1 (base); options is WS2.
         self.last_equity_tick_time: float = 0.0
+        self.last_options_tick_time: float = 0.0
         # LLM budget: flag to prevent repeated 80% alerts per day
         self.llm_budget_warned: bool = False
         # Options data source: "zerodha" (default) or "sensibull"
