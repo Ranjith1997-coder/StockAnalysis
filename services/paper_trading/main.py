@@ -88,6 +88,21 @@ PINN_CONFIRM_SUPPRESS_THRESHOLD = 0.5
 PINN_CONFIRM_BOOST_THRESHOLD = 1.0
 
 
+_last_heartbeat = [0.0]
+
+
+def _ping_heartbeat(interval_s: float = 30.0) -> None:
+    now = time.time()
+    if now - _last_heartbeat[0] < interval_s:
+        return
+    _last_heartbeat[0] = now
+    try:
+        from lib.heartbeat import ping
+        ping()
+    except Exception as exc:
+        logger.debug("[paper-trading] heartbeat ping failed: %s", exc)
+
+
 def position_mark_policy() -> str:
     return os.environ.get("PAPER_MARK_POLICY", "mid").strip().lower()
 
@@ -803,6 +818,7 @@ def mtm_engine(redis):
     spot_tracker = engine.SpotMoveTracker()
     while _running:
         mtm_once(redis, datetime.now(), spot_tracker)
+        _ping_heartbeat()
         time.sleep(MTM_CYCLE_SECONDS)
 
 
