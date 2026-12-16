@@ -53,6 +53,7 @@ RESTART_SERVICES = [
     "stockanalysis-resource-monitor",
     "stockanalysis-paper-trading",
     "stockanalysis-pinn-trainer",
+    "stockanalysis-ui",
     "stockanalysis",
 ]
 

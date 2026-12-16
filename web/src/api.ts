@@ -1,0 +1,53 @@
+export type Session = { subject: string; csrf: string; expires_at: number }
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+export async function api<T>(path: string, opts: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = { ...(opts.headers as Record<string, string> | undefined) }
+  if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json'
+  const res = await fetch(path, { credentials: 'same-origin', ...opts, headers })
+  if (!res.ok) {
+    let detail = res.statusText
+    try {
+      const body = await res.json()
+      detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail)
+    } catch { /* non-JSON error body */ }
+    throw new ApiError(res.status, detail)
+  }
+  return (await res.json()) as T
+}
+
+export function fmtInr(value: number | null | undefined, digits = 0): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return '—'
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency', currency: 'INR', maximumFractionDigits: digits,
+    minimumFractionDigits: digits,
+  }).format(value)
+}
+
+export function fmtNum(value: number | null | undefined, digits = 2): string {
+  if (value === null || value === undefined || Number.isNaN(value)) return '—'
+  return Number(value).toLocaleString('en-IN', { maximumFractionDigits: digits })
+}
+
+export function fmtAge(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined) return '—'
+  if (seconds < 1) return '<1s'
+  if (seconds < 60) return `${Math.round(seconds)}s`
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`
+  return `${Math.round(seconds / 3600)}h`
+}
+
+export function fmtIst(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  return d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false,
+    day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}

@@ -1,0 +1,566 @@
+"""Read models for the operator UI (UI-0).
+
+Everything here is read-only: Redis hashes, parquet files, SQLite (read-only),
+manifests on disk and whitelisted journald tails. Writes live in
+``config_service`` / the ``paper:commands`` stream.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import subprocess
+from contextlib import closing
+from dataclasses import asdict
+from datetime import date, datetime, time as dtime
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+
+import common.constants as constant
+from lib.logging_util import get_logger
+from services.paper_trading.models import (
+    ACCOUNT_KEY,
+    POSITIONS_OPEN_KEY,
+    PaperAccount,
+)
+from services.ui.settings import ALLOWED_LOG_UNITS, CORE_REGISTRY_SERVICES, Settings
+
+logger = get_logger("ui-read")
+
+IST_TZ = ZoneInfo("Asia/Kolkata")
+MARKET_OPEN = dtime(9, 15)
+MARKET_CLOSE = dtime(15, 30)
+SCHEMA_VERSION = 1
+
+_TOKEN_PATTERNS = (
+    re.compile(r"bot\d+:[A-Za-z0-9_-]+"),
+    re.compile(r"(?i)bearer\s+[A-Za-z0-9._-]+"),
+)
+
+
+def _now(now: datetime | None) -> datetime:
+    return now if now is not None else datetime.now(IST_TZ)
+
+
+def _f(value) -> float | None:
+    if value in (None, ""):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _i(value) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+@lru_cache(maxsize=64)
+def _trading_day_cached(day_iso: str) -> bool:
+    day = date.fromisoformat(day_iso)
+    try:
+        from common.market_calendar import is_trading_day
+        return bool(is_trading_day(day))
+    except Exception as exc:
+        logger.debug("[ui-read] calendar unavailable (%s) — weekday fallback", exc)
+        return day.weekday() < 5
+
+
+def session_state(now: datetime | None = None, trading_day: bool | None = None) -> dict:
+    now = _now(now)
+    day = now.date()
+    if trading_day is None:
+        trading_day = _trading_day_cached(day.isoformat())
+    clock = now.time()
+    if not trading_day:
+        phase = "closed"
+    elif clock < MARKET_OPEN:
+        phase = "pre_open"
+    elif clock <= MARKET_CLOSE:
+        phase = "open"
+    else:
+        phase = "post_close"
+    return {
+        "phase": phase,
+        "trading_day": bool(trading_day),
+        "date": day.isoformat(),
+        "time_ist": now.isoformat(timespec="seconds"),
+    }
+
+
+def _age_s(raw, now_ts: float) -> float | None:
+    try:
+        return max(0.0, now_ts - float(raw))
+    except (TypeError, ValueError):
+        return None
+
+
+def _indices(redis, session: dict, now: datetime) -> list[dict]:
+    now_ts = now.timestamp()
+    today = session["date"]
+    out: list[dict] = []
+    for symbol in constant.LIVE_OPTIONS_INDICES:
+        try:
+            agg = redis.hgetall(f"data:options_agg:{symbol}") or {}
+            tick = redis.hgetall(f"data:tick:{symbol}") or {}
+        except Exception as exc:
+            logger.warning("[ui-read] index read failed for %s: %s", symbol, exc)
+            out.append({"symbol": symbol, "dq": "ERROR", "error": "redis read failed"})
+            continue
+        expiry = str(agg.get("expiry") or "")[:10]
+        age = _age_s(agg.get("last_updated"), now_ts)
+        spot = _f(tick.get("last_price"))
+        prev_close = _f(tick.get("close"))
+        change = _f(tick.get("change"))
+        if change is None and spot is not None and prev_close:
+            change = round((spot - prev_close) / prev_close * 100.0, 3)
+        keyed_fields = 0
+        if expiry:
+            try:
+                keyed_fields = int(redis.hlen(f"data:options_live:{symbol}:{expiry}") or 0)
+            except Exception as exc:
+                logger.debug("[ui-read] hlen failed for %s: %s", symbol, exc)
+        chain_ok = bool(expiry) and expiry >= today
+        if not session["trading_day"]:
+            dq = "CLOSED"
+        elif session["phase"] != "open":
+            dq = "OK" if chain_ok else "STALE"
+        elif not chain_ok:
+            dq = "STALE"
+        elif age is None or age > 10 or keyed_fields <= 0:
+            dq = "DEGRADED"
+        else:
+            dq = "OK"
+        out.append({
+            "symbol": symbol,
+            "spot": spot,
+            "change_pct": round(change, 3) if change is not None else None,
+            "expiry": expiry,
+            "dte_business": _i(agg.get("dte_business")),
+            "dte_calendar": _i(agg.get("dte_calendar")),
+            "atm_strike": _f(agg.get("atm_strike")),
+            "straddle": _f(agg.get("atm_straddle_premium")),
+            "atm_iv": _f(agg.get("atm_iv")),
+            "live_pcr": _f(agg.get("live_pcr")),
+            "agg_age_s": round(age, 1) if age is not None else None,
+            "chain_ok": chain_ok,
+            "keyed_fields": keyed_fields,
+            "dq": dq,
+        })
+    return out
+
+
+def _scan_keys(redis, pattern: str) -> list[str]:
+    client = getattr(redis, "_client", None)
+    if client is not None and hasattr(client, "scan_iter"):
+        return list(client.scan_iter(pattern))
+    keys = getattr(redis, "keys", None)
+    if callable(keys):
+        return list(keys(pattern))
+    return []
+
+
+def _services(redis, now: datetime) -> list[dict]:
+    now_ts = now.timestamp()
+    entries: list[dict] = []
+    seen: set[str] = set()
+    try:
+        keys = sorted(_scan_keys(redis, "service:registry:*"))
+    except Exception as exc:
+        logger.warning("[ui-read] registry scan failed: %s", exc)
+        keys = []
+    for key in keys:
+        name = key.split("service:registry:", 1)[-1]
+        try:
+            mapping = redis.hgetall(key) or {}
+        except Exception as exc:
+            logger.debug("[ui-read] registry read failed for %s: %s", key, exc)
+            continue
+        status = mapping.get("status", "unknown")
+        age = _age_s(mapping.get("last_heartbeat"), now_ts)
+        seen.add(name.split(":", 1)[0])
+        entries.append({
+            "name": name,
+            "status": status,
+            "age_s": round(age, 1) if age is not None else None,
+            "version": mapping.get("version"),
+            "commit": mapping.get("commit"),
+            "ok": status in ("healthy", "starting") and (age is None or age < 120),
+        })
+    for core in CORE_REGISTRY_SERVICES:
+        if core not in seen:
+            entries.append({"name": core, "status": "missing", "age_s": None,
+                            "version": None, "commit": None, "ok": False})
+    entries.sort(key=lambda item: item["name"])
+    return entries
+
+
+def _account(redis) -> dict:
+    raw = redis.hgetall(ACCOUNT_KEY) or {}
+    return asdict(PaperAccount.from_redis_mapping(raw))
+
+
+def _load_open_positions(redis) -> list[dict]:
+    raw = redis.hgetall(POSITIONS_OPEN_KEY) or {}
+    positions: list[dict] = []
+    for pid, payload in raw.items():
+        try:
+            data = json.loads(payload)
+        except (ValueError, TypeError) as exc:
+            logger.warning("[ui-read] malformed open position %s: %s", pid, exc)
+            continue
+        data.setdefault("position_id", pid)
+        positions.append(data)
+    return positions
+
+
+def _position_unrealized(pos: dict) -> float | None:
+    legs = pos.get("legs") or []
+    try:
+        lots = int(legs[0].get("lots") or 0) if legs else 0
+        qty = int(pos.get("lot_size") or 0) * lots
+        if not qty or pos.get("entry_credit") is None:
+            return None
+        debit_units = sum(
+            (float(leg.get("current_premium") or 0.0) if leg.get("side") == "SELL"
+             else -float(leg.get("current_premium") or 0.0))
+            for leg in legs
+        )
+        return round(float(pos["entry_credit"]) - debit_units * qty, 2)
+    except (KeyError, TypeError, ValueError) as exc:
+        logger.debug("[ui-read] unrealized calc failed for %s: %s", pos.get("position_id"), exc)
+        return None
+
+
+def get_positions(redis, settings: Settings, now: datetime | None = None) -> dict:
+    now = _now(now)
+    now_ts = now.timestamp()
+    positions = _load_open_positions(redis)
+    agg_expiry_cache: dict[str, str] = {}
+    live_cache: dict[tuple[str, str], dict] = {}
+    for pos in positions:
+        symbol = str(pos.get("symbol") or "")
+        expiry = str(pos.get("expiry") or "")[:10]
+        if symbol not in agg_expiry_cache:
+            try:
+                agg_expiry_cache[symbol] = str(
+                    redis.hget(f"data:options_agg:{symbol}", "expiry") or ""
+                )[:10]
+            except Exception as exc:
+                logger.debug("[ui-read] agg expiry read failed for %s: %s", symbol, exc)
+                agg_expiry_cache[symbol] = ""
+        chain_expiry = agg_expiry_cache[symbol]
+        pos["chain_expiry"] = chain_expiry
+        pos["chain_matches"] = bool(expiry) and expiry == chain_expiry
+        cache_key = (symbol, expiry)
+        if cache_key not in live_cache:
+            try:
+                live_cache[cache_key] = (
+                    redis.hgetall(f"data:options_live:{symbol}:{expiry}") if expiry else {}
+                )
+            except Exception as exc:
+                logger.debug("[ui-read] options_live read failed for %s: %s", symbol, exc)
+                live_cache[cache_key] = {}
+        live = live_cache[cache_key] or {}
+        for leg in pos.get("legs", []):
+            field = f"{float(leg.get('strike') or 0)}_{leg.get('option_type', '')}"
+            tick = None
+            raw_tick = live.get(field)
+            if raw_tick:
+                try:
+                    tick = json.loads(raw_tick)
+                except (ValueError, TypeError) as exc:
+                    logger.debug("[ui-read] bad tick %s %s: %s", symbol, field, exc)
+            if tick is None:
+                leg["live_found"] = False
+                continue
+            leg["live_found"] = True
+            leg["bid"] = tick.get("bid")
+            leg["ask"] = tick.get("ask")
+            leg["bid_qty1"] = tick.get("bid_qty1")
+            leg["ask_qty1"] = tick.get("ask_qty1")
+            recv = _f(tick.get("recv_ts"))
+            leg["quote_age_s"] = round(max(0.0, now_ts - recv), 1) if recv is not None else None
+        pos["unrealized_est"] = _position_unrealized(pos)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "as_of": now.isoformat(timespec="seconds"),
+        "count": len(positions),
+        "positions": positions,
+    }
+
+
+def _json_safe(value: Any) -> Any:
+    if value is None:
+        return None
+    if hasattr(value, "item"):
+        try:
+            value = value.item()
+        except (ValueError, TypeError):
+            return str(value)
+    if isinstance(value, float) and value != value:
+        return None
+    if isinstance(value, (pd.Timestamp, datetime)):
+        return value.isoformat()
+    return value
+
+
+def _validate_day(date_str: str | None, now: datetime | None = None) -> str:
+    if not date_str:
+        return _now(now).date().isoformat()
+    return date.fromisoformat(str(date_str)[:10]).isoformat()
+
+
+def get_decisions(settings: Settings, date_str: str | None = None, *,
+                  limit: int = 100, action: str | None = None,
+                  reason: str | None = None, symbol: str | None = None,
+                  strategy: str | None = None) -> dict:
+    day = _validate_day(date_str)
+    limit = max(1, min(int(limit), 1000))
+    path = Path(settings.data_dir) / "paper_decisions" / day / "decisions.parquet"
+    if not path.exists():
+        return {"schema_version": SCHEMA_VERSION, "date": day, "missing": True,
+                "count": 0, "items": []}
+    try:
+        frame = pd.read_parquet(path)
+    except Exception as exc:
+        logger.error("[ui-read] decisions read failed (%s): %s", path, exc)
+        raise RuntimeError("decisions file unreadable") from exc
+    if action:
+        frame = frame[frame["action"] == action]
+    if reason:
+        frame = frame[frame["reason"] == reason]
+    if symbol:
+        frame = frame[frame["symbol"] == symbol]
+    if strategy:
+        frame = frame[frame["strategy"] == strategy]
+    if "ts" in frame.columns:
+        frame = frame.sort_values("ts")
+    frame = frame.tail(limit)
+    rows = [{k: _json_safe(v) for k, v in row.items()}
+            for row in frame.to_dict("records")]
+    rows.reverse()
+    return {"schema_version": SCHEMA_VERSION, "date": day, "missing": False,
+            "count": len(rows), "items": rows}
+
+
+def get_rejections(redis, date_str: str | None = None,
+                   now: datetime | None = None) -> dict:
+    day = _validate_day(date_str, now)
+    try:
+        raw = redis.hgetall(f"paper:rejections:{day}") or {}
+    except Exception as exc:
+        logger.warning("[ui-read] rejections read failed: %s", exc)
+        raw = {}
+    items = []
+    for field, count in raw.items():
+        c = _i(count)
+        if c is None:
+            continue
+        parts = str(field).split(":")
+        items.append({
+            "field": field,
+            "symbol": parts[0] if len(parts) > 0 else "",
+            "strategy": parts[1] if len(parts) > 1 else "",
+            "reason": ":".join(parts[2:]) if len(parts) > 2 else "",
+            "count": c,
+        })
+    items.sort(key=lambda item: item["count"], reverse=True)
+    return {"schema_version": SCHEMA_VERSION, "date": day,
+            "total": sum(item["count"] for item in items), "items": items}
+
+
+def get_trades(settings: Settings, limit: int = 100, symbol: str | None = None,
+               strategy: str | None = None, from_ts: float | None = None,
+               to_ts: float | None = None) -> dict:
+    limit = max(1, min(int(limit), 1000))
+    path = Path(settings.data_dir) / "paper_trades.db"
+    if not path.exists():
+        return {"schema_version": SCHEMA_VERSION, "missing": True, "count": 0, "items": []}
+    clauses = []
+    params: list[Any] = []
+    if symbol:
+        clauses.append("symbol = ?")
+        params.append(symbol)
+    if strategy:
+        clauses.append("strategy = ?")
+        params.append(strategy)
+    if from_ts is not None:
+        clauses.append("COALESCE(exit_ts, entry_ts) >= ?")
+        params.append(float(from_ts))
+    if to_ts is not None:
+        clauses.append("COALESCE(exit_ts, entry_ts) <= ?")
+        params.append(float(to_ts))
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    query = (f"SELECT * FROM trades {where} "
+             "ORDER BY COALESCE(exit_ts, entry_ts) DESC LIMIT ?")
+    params.append(limit)
+    uri = f"file:{path.resolve().as_posix()}?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = [dict(row) for row in conn.execute(query, params).fetchall()]
+    except sqlite3.Error as exc:
+        logger.error("[ui-read] ledger read failed: %s", exc)
+        raise RuntimeError("trade ledger unreadable") from exc
+    for row in rows:
+        try:
+            row["legs"] = json.loads(row.get("legs_json") or "[]")
+        except (ValueError, TypeError):
+            row["legs"] = []
+        for key in ("entry_ts", "exit_ts"):
+            value = row.get(key)
+            if value is not None:
+                try:
+                    row[f"{key[:-3]}_iso"] = datetime.fromtimestamp(
+                        float(value), IST_TZ).isoformat(timespec="seconds")
+                except (TypeError, ValueError, OSError):
+                    row[f"{key[:-3]}_iso"] = None
+    return {"schema_version": SCHEMA_VERSION, "missing": False,
+            "count": len(rows), "items": rows}
+
+
+def get_ops_state(settings: Settings, now: datetime | None = None) -> dict:
+    now = _now(now)
+    today = now.date().isoformat()
+    data_dir = Path(settings.data_dir)
+
+    capture: dict = {"date": today, "present": False}
+    manifest_path = data_dir / "options_history" / "eod" / today / "manifest.json"
+    if manifest_path.exists():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            rows = manifest.get("rows") or {}
+            capture.update({
+                "present": True,
+                "files": manifest.get("files"),
+                "chain_keys": sum(1 for k in rows if str(k).startswith("chain:")),
+                "snapshots_taken": manifest.get("snapshots_taken"),
+                "expected_snapshots": manifest.get("expected_snapshots"),
+            })
+        except (OSError, ValueError) as exc:
+            logger.warning("[ui-read] capture manifest unreadable: %s", exc)
+            capture["error"] = "manifest unreadable"
+
+    archive_root = data_dir / "archive" / "options_history"
+    manifests = sorted(archive_root.glob("*/*.manifest.json")) if archive_root.exists() else []
+    latest_archive = None
+    if manifests:
+        try:
+            latest = json.loads(manifests[-1].read_text(encoding="utf-8"))
+            latest_archive = {"day": latest.get("day"), "files": len(latest.get("files", []))}
+        except (OSError, ValueError) as exc:
+            logger.debug("[ui-read] archive manifest unreadable: %s", exc)
+            latest_archive = {"day": manifests[-1].name, "files": None}
+
+    shadow_path = data_dir / "shadow" / "s_a.parquet"
+    shadow: dict = {"present": shadow_path.exists()}
+    if shadow_path.exists():
+        try:
+            import pyarrow.parquet as pq
+            shadow["rows"] = int(pq.ParquetFile(shadow_path).metadata.num_rows)
+            shadow["modified"] = datetime.fromtimestamp(
+                shadow_path.stat().st_mtime, IST_TZ).isoformat(timespec="seconds")
+        except Exception as exc:
+            logger.debug("[ui-read] shadow ledger unreadable: %s", exc)
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "capture": capture,
+        "archive": {"count": len(manifests), "latest": latest_archive},
+        "shadow": shadow,
+        "backup_target_configured": bool(os.environ.get("BACKUP_TARGET")),
+    }
+
+
+def scrub_log(text: str) -> str:
+    for pattern in _TOKEN_PATTERNS:
+        text = pattern.sub("[redacted]", text)
+    return text
+
+
+def get_logs(unit: str, lines: int = 200) -> dict:
+    if unit not in ALLOWED_LOG_UNITS:
+        raise ValueError(f"unit {unit!r} is not in the log allowlist")
+    lines = max(10, min(int(lines), 500))
+    try:
+        proc = subprocess.run(
+            ["journalctl", "-u", unit, "-n", str(lines), "--no-pager", "-o", "short-iso"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"journalctl failed: {exc}") from exc
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or "journalctl failed").strip()[:300])
+    return {"schema_version": SCHEMA_VERSION, "unit": unit, "lines": lines,
+            "text": scrub_log(proc.stdout)}
+
+
+def get_overview(redis, settings: Settings, now: datetime | None = None) -> dict:
+    now = _now(now)
+    session = session_state(now)
+    indices = _indices(redis, session, now)
+    services = _services(redis, now)
+    try:
+        account = _account(redis)
+    except Exception as exc:
+        logger.warning("[ui-read] account read failed: %s", exc)
+        account = {}
+    try:
+        positions = get_positions(redis, settings, now)["positions"]
+    except Exception as exc:
+        logger.warning("[ui-read] positions read failed: %s", exc)
+        positions = []
+    open_r = 0.0
+    for pos in positions:
+        if pos.get("risk_unit"):
+            try:
+                open_r += float(pos.get("r_multiple") or 0.0)
+            except (TypeError, ValueError) as exc:
+                logger.debug("[ui-read] bad r_multiple: %s", exc)
+    if account:
+        account["open_r_used"] = round(open_r, 4)
+    try:
+        alerts = get_decisions(settings, date_str=session["date"], limit=15)["items"]
+    except Exception as exc:
+        logger.warning("[ui-read] alerts unavailable: %s", exc)
+        alerts = []
+    try:
+        entry_gate = str(redis.get("paper:entry_gate") or "OPEN")
+    except Exception as exc:
+        logger.debug("[ui-read] entry gate read failed: %s", exc)
+        entry_gate = "UNKNOWN"
+    deployed_sha = settings.commit
+    if not deployed_sha:
+        deployed_sha = next((s.get("commit") for s in services if s.get("commit")), None)
+    ops = get_ops_state(settings, now)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "as_of": now.isoformat(timespec="seconds"),
+        "session": {**session, "deployed_sha": deployed_sha},
+        "indices": indices,
+        "services": services,
+        "account": account,
+        "positions": positions,
+        "alerts": alerts,
+        "entry_gate": entry_gate,
+        "ops": ops,
+    }
+
+
+def build_snapshot(redis, settings: Settings, now: datetime | None = None) -> dict:
+    now = _now(now)
+    return {
+        "overview": get_overview(redis, settings, now),
+        "positions": get_positions(redis, settings, now),
+    }

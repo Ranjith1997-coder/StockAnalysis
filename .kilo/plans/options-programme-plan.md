@@ -203,6 +203,18 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-16 — **UI-0 implemented**: new `services/ui` FastAPI backend (scrypt login +
+  HMAC session/CSRF, login throttle; read models for overview/positions/trades/
+  decisions/rejections/config/audit/ops/logs with token scrub + unit allowlist;
+  SSE `/api/v1/stream`; validated paper-config PUT via `paper:config` +
+  `paper:commands` with JSONL + Redis audit), React+TS+Vite+Tailwind frontend in
+  `web/` built to `services/ui/static/` (Overview, Positions, Decisions, Config,
+  Audit, Logs), `configs/stockanalysis-ui.service` (127.0.0.1:8787, MemoryMax
+  300M), deploy RESTART_SERVICES + smoke `ui:healthz` check + pins in
+  requirements.txt. Pending: server enablement (UI_PASSWORD_HASH /
+  UI_SESSION_SECRET, `systemctl link`, `tailscale serve`). D20–D24 recommendations
+  accepted (draft+preview+shadow+activation weights policy, React, Tailscale,
+  UI-0 after G0, pause/flatten in UI-1).
 - 2026-12-16 — Operator **UI design** written: [`docs/ui-design.md`](../../docs/ui-design.md).
   Verdict: design now, build in slices after G0 — UI-0 (ops/positions/decisions/
   paper config, 3–5 d), UI-1 (market ladder, signals, research), UI-2 (versioned

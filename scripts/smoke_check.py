@@ -18,6 +18,7 @@ Checks (see docs/testing-strategy.md T6):
     ws_ticks        per-socket tick age and watchdog state during market hours
     ws2_subs        <= WS_MAX_OPTION_SUBSCRIPTIONS (the 2026-11-23 incident)
     capture         today's manifest exists and files > 0
+    ui              UI backend /healthz responds on 127.0.0.1:8787
     errors          no Traceback in the last 5 minutes of any service journal
 """
 from __future__ import annotations
@@ -48,6 +49,7 @@ UNITS = [
     "stockanalysis-resource-monitor",
     "stockanalysis-paper-trading",
     "stockanalysis-pinn-trainer",
+    "stockanalysis-ui",
     "stockanalysis",
 ]
 
@@ -378,6 +380,14 @@ def check_capture() -> list[Check]:
     )]
 
 
+def check_ui() -> list[Check]:
+    code, out = ssh("curl -fsS --max-time 5 http://127.0.0.1:8787/healthz", timeout=15)
+    ok = code == 0 and '"status":"ok"' in out.replace(" ", "")
+    lines = [line for line in out.strip().splitlines() if line.strip()]
+    detail = lines[-1][:100] if lines else "no response"
+    return [Check("ui:healthz", ok, detail)]
+
+
 def _json_field(payload: str, field: str) -> int:
     match = re.search(rf'"{field}"\s*:\s*(\d+)', payload)
     return int(match.group(1)) if match else 0
@@ -435,6 +445,7 @@ def run() -> list[Check]:
         check_ws_ticks,
         check_ws2_subs,
         check_capture,
+        check_ui,
         check_recent_errors,
     ):
         checks.extend(group())

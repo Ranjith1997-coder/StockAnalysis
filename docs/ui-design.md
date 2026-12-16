@@ -1,9 +1,14 @@
 # Operator UI — complete design
 
-Status: **design for review** · 2026-12-16 · Scope: web UI for the StockAnalysis
+Status: **UI-0 implemented (backend + React bundle + tests), pending server enablement** · 2026-12-16 · Scope: web UI for the StockAnalysis
 index-options platform (NIFTY, BANKNIFTY, SENSEX), replacing part of the
 Telegram-only interface with a live dashboard and a governed configuration
 surface.
+
+Implemented in UI-0: `services/ui/` (FastAPI backend: auth, read models, SSE,
+paper-config write + audit, logs, ops state), `web/` (React+TS+Vite+Tailwind
+built to `services/ui/static/`), `lib`-level specs as above, unit file and
+smoke check. UI-1/UI-2 remain per the roadmap.
 
 ---
 

@@ -76,3 +76,6 @@ coverage.xml
 htmlcov/
 # e2e failure artifacts
 artifacts/
+
+# UI frontend
+web/node_modules/

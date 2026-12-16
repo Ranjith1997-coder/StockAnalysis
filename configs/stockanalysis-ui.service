@@ -1,0 +1,21 @@
+[Unit]
+Description=StockAnalysis operator UI (FastAPI + static bundle)
+After=redis-server.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hacker
+WorkingDirectory=/home/hacker/StockAnalysis
+EnvironmentFile=/home/hacker/StockAnalysis/.env
+Environment=PYTHONPATH=/home/hacker/StockAnalysis
+Environment=REDIS_URL=redis://localhost:6379
+ExecStart=/home/hacker/StockAnalysis/.venv/bin/python -m services.ui.main
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+MemoryMax=300M
+
+[Install]
+WantedBy=multi-user.target

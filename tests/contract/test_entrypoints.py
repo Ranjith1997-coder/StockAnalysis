@@ -52,6 +52,7 @@ WRITERS: dict[str, Writer] = {
     "resource-monitor": Writer("services.resource_monitor.main", "write_heartbeat", ("raw",)),
     "signal-intelligence": Writer("services.signal_intelligence.main", "_update_heartbeat", (0,)),
     "volatility-engine": Writer("services.volatility_engine.main", "update_heartbeat", ()),
+    "ui": Writer("services.ui.main", "update_heartbeat", ()),
 }
 
 

@@ -1,0 +1,370 @@
+"""StockAnalysis operator UI — FastAPI backend (UI-0).
+
+Serves the prebuilt static bundle and a read-mostly JSON API over Redis,
+parquet files, the SQLite ledger and whitelisted journald units. The only
+writes in UI-0 are validated paper-config updates (``paper:commands``) and the
+audit trail. Bind to localhost; expose with ``tailscale serve``.
+"""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
+
+from lib.logging_util import get_logger
+from services.common.redis_proxy import RedisProxy
+from services.ui.audit import AuditLog
+from services.ui.auth import (
+    AuthUnavailable,
+    LoginThrottle,
+    Session,
+    create_session_token,
+    verify_password,
+    verify_session_token,
+)
+from services.ui.config_service import (
+    ConfigValidationError,
+    paper_config_state,
+    update_paper_config,
+)
+from services.ui.read_models import (
+    build_snapshot,
+    get_decisions,
+    get_logs,
+    get_ops_state,
+    get_overview,
+    get_positions,
+    get_rejections,
+    get_trades,
+)
+from services.ui.settings import Settings
+
+logger = get_logger("ui")
+
+CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'"
+)
+
+
+class LoginBody(BaseModel):
+    password: str
+
+
+class ConfigUpdateBody(BaseModel):
+    key: str
+    value: str | int | float
+    reason: str = ""
+
+
+def _redis(request: Request):
+    return request.app.state.redis
+
+
+def _settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def current_session(request: Request) -> Session:
+    settings = _settings(request)
+    if not settings.password_hash or not settings.session_secret:
+        raise HTTPException(503, "UI auth is not configured "
+                                 "(set UI_PASSWORD_HASH and UI_SESSION_SECRET)")
+    token = request.cookies.get(settings.cookie_name) or ""
+    session = verify_session_token(settings.session_secret, token)
+    if session is None:
+        raise HTTPException(401, "authentication required")
+    return session
+
+
+def require_write(request: Request, session: Session = Depends(current_session)) -> Session:
+    token = request.headers.get("X-CSRF-Token") or ""
+    if not token or not hmac.compare_digest(token, session.csrf):
+        raise HTTPException(403, "CSRF token missing or invalid")
+    return session
+
+
+async def _read(fn, *args, **kwargs):
+    try:
+        return await run_in_threadpool(fn, *args, **kwargs)
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:
+        logger.warning("[ui] read failed: %s", exc)
+        raise HTTPException(503, str(exc)) from exc
+    except Exception as exc:
+        logger.warning("[ui] read failed: %s", exc)
+        raise HTTPException(503, "backend data unavailable") from exc
+
+
+def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    app = FastAPI(title="StockAnalysis Operator UI", docs_url=None,
+                  redoc_url=None, openapi_url="/api/v1/openapi.json")
+    app.state.settings = settings
+    app.state.redis = redis if redis is not None else RedisProxy(settings.redis_url)
+    app.state.throttle = LoginThrottle()
+    app.state.audit = AuditLog(settings.data_dir, app.state.redis)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Content-Security-Policy", CSP)
+        if request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
+    @app.get("/healthz")
+    def healthz():
+        return {"status": "ok", "service": "ui", "schema_version": 1}
+
+    # ── auth ────────────────────────────────────────────────────────────
+
+    @app.post("/api/v1/auth/login")
+    def login(body: LoginBody, request: Request, response: Response):
+        ip = _client_ip(request)
+        throttle: LoginThrottle = request.app.state.throttle
+        wait = throttle.retry_after(ip)
+        if wait is not None:
+            raise HTTPException(429, "too many failed attempts",
+                                headers={"Retry-After": str(int(wait) + 1)})
+        if not settings.password_hash or not settings.session_secret:
+            raise HTTPException(503, "UI auth is not configured")
+        if not verify_password(body.password, settings.password_hash):
+            throttle.record_failure(ip)
+            logger.warning("[ui] failed login from %s", ip)
+            raise HTTPException(401, "invalid credentials")
+        throttle.reset(ip)
+        try:
+            token, session = create_session_token(
+                settings.session_secret, ttl_s=settings.session_ttl_s)
+        except AuthUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
+        response.set_cookie(
+            key=settings.cookie_name, value=token, max_age=settings.session_ttl_s,
+            httponly=True, secure=settings.cookie_secure, samesite="strict", path="/",
+        )
+        logger.info("[ui] login ok from %s", ip)
+        return {"ok": True, "subject": session.subject, "csrf": session.csrf,
+                "expires_at": session.exp}
+
+    @app.post("/api/v1/auth/logout")
+    def logout(request: Request, response: Response,
+               session: Session = Depends(require_write)):
+        response.delete_cookie(settings.cookie_name, path="/")
+        return {"ok": True, "subject": session.subject}
+
+    @app.get("/api/v1/auth/session")
+    def auth_session(session: Session = Depends(current_session)):
+        return {"subject": session.subject, "csrf": session.csrf,
+                "expires_at": session.exp}
+
+    # ── read endpoints ──────────────────────────────────────────────────
+
+    @app.get("/api/v1/overview")
+    async def overview(request: Request, session: Session = Depends(current_session)):
+        return await _read(get_overview, _redis(request), _settings(request))
+
+    @app.get("/api/v1/positions")
+    async def positions(request: Request, session: Session = Depends(current_session)):
+        return await _read(get_positions, _redis(request), _settings(request))
+
+    @app.get("/api/v1/positions/{position_id}")
+    async def position_detail(position_id: str, request: Request,
+                              session: Session = Depends(current_session)):
+        data = await _read(get_positions, _redis(request), _settings(request))
+        for pos in data["positions"]:
+            if pos.get("position_id") == position_id:
+                return pos
+        raise HTTPException(404, "position not found")
+
+    @app.get("/api/v1/trades")
+    async def trades(request: Request, limit: int = Query(100, ge=1, le=1000),
+                     symbol: str | None = None, strategy: str | None = None,
+                     from_ts: float | None = None, to_ts: float | None = None,
+                     session: Session = Depends(current_session)):
+        return await _read(get_trades, _settings(request), limit=limit,
+                           symbol=symbol, strategy=strategy,
+                           from_ts=from_ts, to_ts=to_ts)
+
+    @app.get("/api/v1/decisions")
+    async def decisions(request: Request, date: str | None = None,
+                        limit: int = Query(100, ge=1, le=1000),
+                        action: str | None = None, reason: str | None = None,
+                        symbol: str | None = None, strategy: str | None = None,
+                        session: Session = Depends(current_session)):
+        return await _read(get_decisions, _settings(request), date_str=date,
+                           limit=limit, action=action, reason=reason,
+                           symbol=symbol, strategy=strategy)
+
+    @app.get("/api/v1/rejections")
+    async def rejections(request: Request, date: str | None = None,
+                         session: Session = Depends(current_session)):
+        return await _read(get_rejections, _redis(request), date_str=date)
+
+    @app.get("/api/v1/config/paper")
+    async def config_paper(request: Request, session: Session = Depends(current_session)):
+        return await _read(paper_config_state, _redis(request))
+
+    @app.put("/api/v1/config/paper")
+    async def config_paper_update(body: ConfigUpdateBody, request: Request,
+                                  session: Session = Depends(require_write)):
+        try:
+            result = await run_in_threadpool(
+                update_paper_config, _redis(request), request.app.state.audit,
+                key=body.key, value=body.value, user=session.subject,
+                ip=_client_ip(request), reason=body.reason,
+            )
+        except ConfigValidationError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            logger.warning("[ui] config update failed: %s", exc)
+            raise HTTPException(503, "config store unavailable") from exc
+        logger.info("[ui] paper config %s -> %s by %s", body.key, result["value"], session.subject)
+        return result
+
+    @app.get("/api/v1/audit")
+    async def audit_log(request: Request, limit: int = Query(100, ge=1, le=1000),
+                        action: str | None = None, entity: str | None = None,
+                        session: Session = Depends(current_session)):
+        return {"items": request.app.state.audit.recent(limit, action=action, entity=entity)}
+
+    @app.get("/api/v1/ops/state")
+    async def ops_state(request: Request, session: Session = Depends(current_session)):
+        return await _read(get_ops_state, _settings(request))
+
+    @app.get("/api/v1/logs/{unit}")
+    async def logs(unit: str, request: Request, lines: int = Query(200, ge=10, le=500),
+                   session: Session = Depends(current_session)):
+        try:
+            return await _read(get_logs, unit, lines)
+        except HTTPException as exc:
+            if exc.status_code == 422:
+                raise HTTPException(404, str(exc.detail)) from exc
+            raise
+
+    # ── live stream ─────────────────────────────────────────────────────
+
+    @app.get("/api/v1/stream")
+    async def stream(request: Request, session: Session = Depends(current_session)):
+        redis = _redis(request)
+        interval = max(0.5, settings.sse_interval_s)
+
+        async def event_generator():
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    snapshot = await run_in_threadpool(build_snapshot, redis, settings)
+                    payload = json.dumps(snapshot, default=str)
+                    yield f"event: snapshot\ndata: {payload}\n\n"
+                except Exception as exc:
+                    logger.warning("[ui] stream snapshot failed: %s", exc)
+                    yield 'event: error\ndata: {"error": "snapshot failed"}\n\n'
+                await asyncio.sleep(interval)
+
+        return StreamingResponse(
+            event_generator(), media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
+                     "X-Accel-Buffering": "no"},
+        )
+
+    # ── static frontend ─────────────────────────────────────────────────
+
+    static_dir = Path(settings.static_dir)
+    assets_dir = static_dir / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/favicon.ico")
+    def favicon():
+        return Response(status_code=204)
+
+    @app.get("/")
+    def index():
+        index_file = static_dir / "index.html"
+        if index_file.is_file():
+            return FileResponse(index_file)
+        return HTMLResponse(
+            "<h1>StockAnalysis UI</h1><p>Frontend bundle not built. "
+            "Run <code>cd web &amp;&amp; npm install &amp;&amp; npm run build</code>.</p>",
+            status_code=200,
+        )
+
+    return app
+
+
+REGISTRY_KEY = "service:registry:ui"
+
+
+def update_heartbeat(redis) -> None:
+    settings = Settings.from_env()
+    redis.hset(REGISTRY_KEY, mapping={
+        "name": "ui",
+        "pid": str(os.getpid()),
+        "status": "healthy",
+        "last_heartbeat": str(time.time()),
+        "version": "1.0",
+        "commit": settings.commit or "",
+        "dirty": "False",
+    })
+    redis.expire(REGISTRY_KEY, 120)
+
+
+def _heartbeat_loop(redis, stop_event: threading.Event, interval: float = 30.0) -> None:
+    while not stop_event.wait(interval):
+        try:
+            update_heartbeat(redis)
+        except Exception as exc:
+            logger.warning("[ui] heartbeat failed: %s", exc)
+
+
+def main() -> None:
+    import uvicorn
+
+    settings = Settings.from_env()
+    application = create_app(settings=settings)
+    redis = application.state.redis
+    try:
+        redis._client.ping()
+    except Exception as exc:
+        print(f"Cannot connect to Redis at {settings.redis_url}: {exc}", file=sys.stderr)
+        logger.error("[ui] Cannot connect to Redis at %s: %s", settings.redis_url, exc)
+        sys.exit(1)
+    try:
+        update_heartbeat(redis)
+    except Exception as exc:
+        logger.warning("[ui] initial heartbeat failed: %s", exc)
+    stop_event = threading.Event()
+    threading.Thread(target=_heartbeat_loop, args=(redis, stop_event),
+                     name="ui-heartbeat", daemon=True).start()
+    logger.info("[ui] starting on %s:%s (commit=%s)", settings.host, settings.port,
+                settings.commit or "unknown")
+    try:
+        uvicorn.run(application, host=settings.host, port=settings.port, log_level="info")
+    finally:
+        stop_event.set()
+
+
+if __name__ == "__main__":
+    main()
