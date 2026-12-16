@@ -203,6 +203,15 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-16 — Operator **UI design** written: [`docs/ui-design.md`](../../docs/ui-design.md).
+  Verdict: design now, build in slices after G0 — UI-0 (ops/positions/decisions/
+  paper config, 3–5 d), UI-1 (market ladder, signals, research), UI-2 (versioned
+  config store + weights editor with preview/shadow/activate/audit; depends on
+  `lib/config_store.py` and config-version stamping), UI-3 (Phase 2–5 panels).
+  Stack: FastAPI + React SPA on Tailnet-only, new `stockanalysis-ui` unit.
+  Weight editing deliberately gated (draft → preview → shadow → activate
+  outside session, password re-entry, audit) because composite weights are a
+  control arm until STR-7; open decisions D20–D24.
 - 2026-12-16 — **Phase 0 (integrity) implemented and deployed** as `ada16e7..d1893e4`
   (+ PR11 smoke/docs). PR1 conventions/charges + dte/iv_units; PR2 expire-aware
   `InstrumentMaster` + next futures; PR3 expiry-keyed chains + builder/engine
@@ -325,6 +334,7 @@ live execution — the box currently has no runtime protection.
 
 - [`docs/institutional-roadmap.md`](../../docs/institutional-roadmap.md) — institutional-grade assessment, findings and phased plan (supersedes the M3–M8 sequencing above)
 - [`docs/phase0-integrity-design.md`](../../docs/phase0-integrity-design.md) — Phase 0 complete design (contracts, task specs, PR plan, G0 gate, rollback)
+- [`docs/ui-design.md`](../../docs/ui-design.md) — operator UI design (architecture, screens, config/weights model, API, UI-0..UI-3 slices)
 - [`options-indicators-roadmap.md`](./options-indicators-roadmap.md) — task-level specs (I/M/O/S/X items)
 - `docs/pinn-volatility-engine.md` — PINN model status and experiment log
 - `docs/PAPER_TRADING_DESIGN.md` — paper trading design
