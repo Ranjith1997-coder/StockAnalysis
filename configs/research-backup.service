@@ -1,0 +1,10 @@
+[Unit]
+Description=StockAnalysis nightly off-box backup (OPS-2)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/hacker/StockAnalysis
+EnvironmentFile=-/home/hacker/StockAnalysis/.env
+ExecStart=/bin/bash /home/hacker/StockAnalysis/scripts/backup_push.sh
+Nice=15

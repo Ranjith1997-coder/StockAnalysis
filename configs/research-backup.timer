@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly off-box backup (19:00 IST)
+
+[Timer]
+OnCalendar=*-*-* 19:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

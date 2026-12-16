@@ -137,6 +137,7 @@ def sync_unit_files():
         list((REPO_ROOT / "configs").glob("stockanalysis*.service"))
         + list((REPO_ROOT / "configs").glob("stockanalysis*.timer"))
         + list((REPO_ROOT / "configs").glob("research-archive.*"))
+        + list((REPO_ROOT / "configs").glob("research-backup.*"))
     )
     installed = {
         os.path.basename(p)

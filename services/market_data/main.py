@@ -451,6 +451,11 @@ def _update_heartbeat(redis: RedisProxy, tm: ZerodhaTickerManager,
                       publisher: SnapshotPublisher | None = None):
     global _prev_total_ticks
     _patch_contract_dte(publisher)
+    try:
+        from lib.heartbeat import ping as _heartbeat_ping
+        _heartbeat_ping()
+    except Exception as exc:
+        logger.debug("[market-data] heartbeat ping error: %s", exc)
     ws1_subs = 0
     ws2_subs = 0
     ws2_reconnects = 0
