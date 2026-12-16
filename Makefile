@@ -47,6 +47,7 @@ help:
 	@echo "    test-deep     Deep layers: e2e/soak/chaos (nightly)"
 	@echo "    smoke         Post-deploy smoke check against the live server (SSH)"
 	@echo "    backtest      Replay a captured day (ARGS=\"--date ... --symbols ...\")"
+	@echo "    strategy-lab  Screen option structures (ARGS=\"--dates ... --split ... --out ...\")"
 	@echo "    test-module   Run tests for a specific module:"
 	@echo "                    make test-module MODULE=premarket"
 	@echo ""
@@ -389,6 +390,12 @@ test-deep:
 .PHONY: backtest
 backtest:
 	PYTHONPATH=$(CURDIR) $(PYTHON) -m tools.options_backtest $(ARGS)
+
+# Screen option structures across captured days.
+#   make strategy-lab ARGS="--dates 2026-12-07,2026-12-08 --split 2026-12-08 --out /tmp/lab"
+.PHONY: strategy-lab
+strategy-lab:
+	PYTHONPATH=$(CURDIR) $(PYTHON) -m tools.strategy_lab $(ARGS)
 
 .PHONY: smoke
 smoke:
