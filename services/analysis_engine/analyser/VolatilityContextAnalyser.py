@@ -216,7 +216,9 @@ class VolatilityContextAnalyser(BaseAnalyzer):
         ))
 
         gap = self._strike_gap(stock)
-        if not gap:
+        if not gap or iv <= 0:
+            # No POP ladder without a positive IV (a stale/expired chain can
+            # publish atm_iv = 0); the expected move above is still valid.
             return True
         tau = max(dte, 1) / 365.0
         strangle_pop, condor_pop = {}, {}

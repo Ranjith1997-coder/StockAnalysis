@@ -169,3 +169,11 @@ class TestPlacement:
     def test_missing_straddle_is_skipped(self):
         s = _stock(TWO, straddle=0.0)
         assert VolatilityContextAnalyser().analyse_placement(s) is False
+
+    def test_zero_iv_skips_the_pop_ladder_without_raising(self):
+        # a stale/expired chain publishes atm_iv = 0; POP ladder must be skipped
+        zero_iv = {key: (0.0, dte, 50.0) for key, (_, dte, _) in TWO.items()}
+        s = _stock(zero_iv, straddle=120.0)
+        assert VolatilityContextAnalyser().analyse_placement(s) is True
+        assert "EXPECTED_MOVE" in s.analysis["NEUTRAL"]
+        assert "POP_LADDER" not in s.analysis["NEUTRAL"]
