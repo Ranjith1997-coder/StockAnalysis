@@ -1,6 +1,6 @@
 # Index-options programme plan (living document)
 
-Status: **draft for review** · Owner: Ranjith · Last updated: 2026-11-22
+Status: **Phase 0 implemented, G0 session pending** · Owner: Ranjith · Last updated: 2026-12-16
 
 This is the working plan for evolving the index-options side of StockAnalysis
 from a heuristic signal generator into a measured, risk-controlled decision
@@ -203,6 +203,24 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-16 — **Phase 0 (integrity) implemented and deployed** as `ada16e7..d1893e4`
+  (+ PR11 smoke/docs). PR1 conventions/charges + dte/iv_units; PR2 expire-aware
+  `InstrumentMaster` + next futures; PR3 expiry-keyed chains + builder/engine
+  guards; PR4 `ContractRoller`; PR5 `lib/fno/quotes.py` + capture quote columns;
+  PR6 mid marks, liquidation stops, 2-cycle confirmation, entry quote gates;
+  PR7 R sizing (1R = 1% max loss, 1.25R flagged exception) + PINN shadow;
+  PR8 official-close settlement + exercise STT; PR9 verified archive-before-delete
+  + timers; PR10 backup script/timer, heartbeat, runbook, STR-0 shadow runner
+  (parity: 5 trades, +₹9,088.5, exactly matches `run_20261214c`; the +₹10,049
+  note was unreproducible and corrected); PR11 enforce in unit, retention
+  alignment, decision-record fields, paper heartbeat, smoke `chain_expiry`
+  check, docs. Ops: deployed 16:54 IST; timers `research-archive` (ran 17:00),
+  `research-backup` (needs `BACKUP_TARGET`), `research-shadow` (17:15, seeded
+  with 5 rows) enabled; watchdog `enforce`. Today's finding on the old build:
+  NIFTY still on expired 2026-12-15 (capture unusable; lab auto-excludes
+  `stale_expiry`). Smoke 30/30 off-hours. G0 gate awaits the first full
+  session (NIFTY 2026-12-22 chain, new rejection reasons, SENSEX official-close
+  settlement + STT, SENSEX pre-roll to 2026-12-24 at 15:36).
 - 2026-12-15 — Full sequential code review and institutional-grade plan
   written: [`docs/institutional-roadmap.md`](../../docs/institutional-roadmap.md).
   21 findings, including P0s: no daily expiry roll in market-data (stale-expiry

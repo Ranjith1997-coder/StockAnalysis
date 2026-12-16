@@ -15,6 +15,12 @@ Live chains exist for `LIVE_OPTIONS_INDICES` = NIFTY, BANKFUT, SENSEX
 (`common/constants.py`), **nearest expiry only**, strikes uploaded ATM ±5 %
 (peripheral in quote mode). Index list excludes INDIA_VIX/FINNIFTY.
 
+The chain expiry is the nearest **unexpired** expiry (`>= today`, from the
+public instruments dump). The contract roller reconciles it daily: 08:30–09:14
+moves to the nearest unexpired expiry, 09:15–15:35 only repairs an already
+expired chain, and after 15:36 on expiry day it pre-registers the next expiry.
+Futures register current **and** next expiry.
+
 ## Keys
 
 ### `data:options_live:{SYM}:{EXP}` — hash, 1 s, no TTL
@@ -45,7 +51,10 @@ option_tick_count, tick_count, iv_units, dte_calendar, dte_business`.
 
 `iv_units` is always `percent` (an IV of 13.5 is 13.5). `dte_calendar` and
 `dte_business` are whole days / trading sessions to `expiry`, recomputed by the
-publisher; `dte_business` is what probability gates must use.
+market-data heartbeat; `dte_business` is what probability gates must use.
+`expiry` is `""` after start-up until the first tick publishes the aggregate;
+during a session it must equal the exchange nearest expiry (smoke
+`chain_expiry:{SYM}` and `options_keyed:{SYM}` guard this).
 
 A **stale mirror** of the GEX fields is also published here:
 `gex_total, gex_ce, gex_pe, gex_regime, gex_flip_level`. They are copied from
@@ -74,6 +83,11 @@ oi_chain_history_json, iv_chart_history_json, oi_history_json`.
 ### `data:tick:{SYM}` — hash, 1 s
 `last_price, open, high, low, close, volume_traded, ...` (includes INDIA_VIX).
 
+### `service:registry:market-data` — ops telemetry (no TTL semantics for research)
+`chain_expiry_{SYM}` and `contract_rolls` are written by the contract roller on
+each swap; `ws*_last_tick / tick_age / ticks / watchdog_*`, `tick_processor_alive`,
+`ws2_subs` by market-data / the watchdog. Read-only for consumers.
+
 ## Ownership (single-writer rule)
 
 - `OPTIONS_SOURCE=zerodha` (default): Zerodha is the **full writer** of
@@ -88,12 +102,29 @@ oi_chain_history_json, iv_chart_history_json, oi_history_json`.
 ## Semantics that commonly trip consumers
 
 - Nearest expiry only: positional trades on another expiry have **no live
-  price** here. Check `agg.expiry` before pricing.
+  price** here. Check `agg.expiry` before pricing; `strategy_builder` rejects
+  `no_live_chain_for_expiry` / `no_chain_expiry`, the engine skips MTM on a
+  mismatch.
+- Quote quality lives in `lib/fno/quotes.py::LegQuote`: entry needs two-sided,
+  age <= 10 s (`recv_ts`), spread <= max(2 ticks, 2.5 %), top size >= order
+  qty; marks use mid when age <= 60 s and spread <= max(5 ticks, 10 %).
+  `bid_qty`/`ask_qty` are **day totals** — top-of-book size is `bid_qty1`/`ask_qty1`.
+- `recv_ts` (not `timestamp`) is the age clock: a frozen socket must age out.
 - On expiry day the PINN engine sees `tau = 0` and skips the symbol (no 0DTE
   surface).
 - `live_pcr` is a windowed number, not the full-chain PCR (use Sensibull
   `oi_chain_json` for the full chain).
 - GEX is computed in `data:gex_state:{SYM}`, not in `options_agg`.
+
+## Paper decision / ledger fields (Phase 0)
+
+- `paper_decisions/{DATE}/decisions.parquet` columns include `max_loss_per_lot`,
+  `r_multiple`, `risk_flag`, `mark_policy` on entries and build rejections.
+- Position JSON adds per leg `current_source` (`mid|stale|ltp`) and
+  `last_mark_ts`; position `mark_policy`, `trigger_reason`, `trigger_streak`,
+  `risk_unit`, `max_loss_per_lot`, `r_multiple`, `risk_flag`,
+  `settlement_source` (`OFFICIAL_CLOSE|LAST_TICK`), `settlement_value`,
+  `settlement_charges`.
 
 ## Debug
 

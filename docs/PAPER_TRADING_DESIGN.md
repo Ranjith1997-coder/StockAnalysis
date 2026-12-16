@@ -165,7 +165,7 @@ This also resolves the old "Bug 3" — `intelligence:signals` published but neve
 
 | Key | Type | Fields | TTL | Available |
 |-----|------|--------|-----|-----------|
-| `data:options_live:{symbol}` | Hash | `{strike}_{CE|PE}` → JSON tick (`ltp, oi, prev_oi, volume, iv, gamma, delta, theta, vega, buy_qty, sell_qty, timestamp`) | -1 (no TTL) | Market hours only (DELETE+HSET every 1s) |
+| `data:options_live:{symbol}` | Hash | `{strike}_{CE\|PE}` → JSON tick (`ltp, oi, prev_oi, volume, iv, gamma, delta, theta, vega, buy_qty, sell_qty, timestamp`) | -1 (no TTL) | Market hours only (DELETE+HSET every 1s) |
 | `data:options_agg:{symbol}` | Hash | `atm_strike, max_oi_ce_strike, max_oi_pe_strike, live_pcr, total_ce_oi, total_pe_oi, atm_straddle_premium, atm_iv, atm_iv_percentile, max_pain_strike, gex_total, gex_regime, last_updated, option_tick_count, tick_count` | -1 | Market hours only |
 | `data:tick:{symbol}` | Hash | `last_price, open, high, low, close, volume_traded, change, timestamp, tick_count` | -1 | Market hours only |
 | `data:sensibull:{symbol}` | Hash | `current_json, historical_data_json, oi_chain_json, oi_chain_history_json, oi_history_json, iv_chart_history_json, last_fetch_time` | -1 | Always (data-gateway fetches) |
@@ -714,6 +714,12 @@ def get_ltp(symbol: str, strike: float, option_type: str, redis: RedisProxy) -> 
 
 ### 7.5 Position Sizing
 
+> **Phase 0 (2026-12-16):** the default is now worst-case-loss sizing
+> (`PAPER_RISK_MODE=r`): lots = floor(R / max loss per lot), R = 1 % of capital,
+> single lot up to 1.25R flagged `over_risk_unit`, margin only a cap. The
+> margin-based `RISK_PCT` sizing below is still available with
+> `PAPER_RISK_MODE=margin`. See "Phase 0 integrity changes" at the end.
+
 ```python
 def compute_lots(capital: float, margin_per_lot: float, risk_pct: float) -> int:
     """Compute number of lots based on capital allocation."""
@@ -777,6 +783,13 @@ RISK_PCT = {
 
 ### 8.1 MTM Cycle (every 3 seconds)
 
+> **Phase 0 (2026-12-16):** with `PAPER_MARK_POLICY=mid` (default) legs are
+> marked at quote mid when the quote is two-sided, `recv_ts` age <= 60 s and
+> spread <= max(5 ticks, 10 %); a stale mark is kept <= 120 s flagged; any leg
+> without a valid mark skips the cycle. Stop-loss is evaluated on the
+> liquidation debit and price exits need 2 consecutive valid cycles. The
+> LTP-based flow below describes the legacy `PAPER_MARK_POLICY=ltp` path.
+
 For each open position in `paper:positions:open`:
 
 ```
@@ -834,6 +847,11 @@ DTE). Instead, every rule below keys off `dte` (days to expiry) directly:
 | 5 | Square-off / Expiry | 15:15 IST, tagged `EXPIRY` | 15:00 IST on the day *before* expiry (`dte==1`), tagged `SQUARE_OFF` | Same 15:15/15:00 clock check either way — only the trade-log tag differs |
 
 This collapses what used to be 3 separate rows (Time Square-off / Expiry, split by mode) into one DTE-keyed rule, since a same-day square-off and an "it's expiry day" close are mechanically the same event — the `EXPIRY` vs `SQUARE_OFF` label is kept purely for readability in the trade log, not because the underlying check differs.
+
+**Phase 0 change:** the stop-loss row uses the **liquidation debit** (shorts
+bought at ask, longs sold at bid) when mid marking is active, while the target
+uses mid marks; both price exits require two consecutive valid cycles
+(`trigger_reason`/`trigger_streak` on the position).
 
 ### 8.3 GAMMA_TRAP Proxy Detection (Supplement)
 
@@ -1055,7 +1073,7 @@ WantedBy=multi-user.target
 | `SignalCorrelator` uses `on_confluence` callback | `correlator.py:64` — confirmed |
 | `Confluence.level` = HIGH (3+ layers) / MODERATE (2 layers) | `correlator.py:39-43` — computed `@property`, no LOW |
 | `data:options_agg` has `atm_strike`, `max_oi_ce_strike`, `max_oi_pe_strike` | `tick_store.py:52-81` — confirmed |
-| `data:options_live` hash keys = `{strike}_{CE|PE}` | `snapshot_publisher.py:104-109` — confirmed |
+| `data:options_live` hash keys = `{strike}_{CE\|PE}` | `snapshot_publisher.py:104-109` — confirmed |
 | SPAN API latency from server | ~140ms — acceptable |
 | SPAN API multi-leg spread benefit | 80% margin reduction for Iron Condor — verified |
 | Neither `services/paper_trading/` nor `services/vol_surface/` exist | Greenfield — confirmed |
@@ -1135,3 +1153,27 @@ time. Paper is index-only; non-index analysis results are ignored by the
 router. The trade stream also carries `entry_timestamp`, `exit_timestamp`,
 `lots`, `margin_per_lot`, `pinn_z` and `mode`, so attribution never has to
 infer them again. Disable capture with `PAPER_DECISION_ROOT=`.
+
+Phase 0 (2026-12-16) adds `max_loss_per_lot`, `r_multiple`, `risk_flag` and
+`mark_policy` (entries and build rejections). `chain_expiry`/`expiry` are also
+stamped in build details. Hot retention is 730 days, after which days are
+archived (verified `.tar.xz` + manifest) by `research-archive.timer`.
+
+
+## Phase 0 integrity changes (2026-12-16)
+
+Implemented as PR1–PR11 of [`docs/phase0-integrity-design.md`](phase0-integrity-design.md).
+Every default has a rollback env flag.
+
+| Area | Behaviour now | Rollback / override |
+|---|---|---|
+| Chain keys | Prices read from `data:options_live:{SYM}:{EXP}` (the position's own expiry); legacy alias is a COPY mirror. Builder rejects `no_live_chain_for_expiry` / `no_chain_expiry`; engine skips MTM when position expiry != chain expiry | `OPTIONS_KEYED_CHAIN=0` (producer legacy only; readers fall back) |
+| Marks | `PAPER_MARK_POLICY=mid`: leg marked at quote mid when two-sided, age (from `recv_ts`) <= 60 s and spread <= max(5 ticks, 10 %); stale mark kept <= 120 s flagged; any unmarkable leg skips the cycle. Leg records `current_source`, `last_mark_ts`; position records `mark_policy` | `PAPER_MARK_POLICY=ltp` |
+| Stops / targets | Stop on the liquidation debit (shorts at ask, longs at bid), target on mid; both need 2 consecutive valid cycles (`trigger_reason`, `trigger_streak`) | `PAPER_MARK_POLICY=ltp` |
+| Entry quotes | `PAPER_ENTRY_QUOTE_GATE=strict`: two-sided, age <= 10 s, spread <= max(2 ticks, 2.5 %), top size >= order qty; rejects `no_quote`, `stale_quote`, `wide_spread`, `insufficient_depth` | `PAPER_ENTRY_QUOTE_GATE=off` |
+| Sizing | `PAPER_RISK_MODE=r`: R = 1 % of capital (`PAPER_RISK_UNIT_PCT`); lots = floor(R / max loss per lot); a single lot <= 1.25R (`PAPER_OVER_RISK_UNIT_MAX`) is flagged `over_risk_unit`; above -> `risk_unit_exceeded`; unhedged structures rejected; margin is only a cap. Records `risk_unit`, `max_loss_per_lot`, `r_multiple`, `risk_flag` | `PAPER_RISK_MODE=margin` |
+| PINN | `PAPER_PINN_MODE=shadow`: no suppression (counts `paper:pinn_shadow.would_veto`, flags `signal_context.pinn_would_veto`); PINN-sourced signals recorded as `pinn_shadow`, not opened | `PAPER_PINN_MODE=enforce` |
+| Settlement | `PAPER_SETTLEMENT_MODE=official`: settles at the official closing index value (`settlement_source=OFFICIAL_CLOSE`), retries while unpublished, falls back to the last tick after 16:30 (`LAST_TICK`); exercise STT 0.125 % on ITM long legs (`settlement_charges`); raw close payload under `data/eod/closes/` | `PAPER_SETTLEMENT_MODE=last_tick` |
+| Conventions | `lib/fno/conventions.py` (risk-free via `RISK_FREE_RATE`, default 6.5 %; IV units; calendar/business day counts; ticks; fallback lots); `configs/charges.yaml` via `lib/fno/charges.py`; `options_agg` publishes `iv_units=percent`, `dte_calendar`, `dte_business`; POP gate uses `dte_business/252` and rejects `pop_gate_no_dte` | — |
+| Decision capture | Adds `max_loss_per_lot`, `r_multiple`, `risk_flag`, `mark_policy`; hot retention 730 d then archive | — |
+| Ops | WS watchdog `enforce`; archive / backup / shadow timers; heartbeat pings (`HEALTHCHECK_PING_URL`) every 30 s from market-data and the paper MTM loop | `WS_WATCHDOG_MODE=observe` |

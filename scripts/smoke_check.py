@@ -14,6 +14,7 @@ Checks (see docs/testing-strategy.md T6):
     services        every unit active
     heartbeats      registry present, status != shutdown, heartbeat age < TTL
     options_agg     fresh within 10 s during market hours (per live index)
+    chain_expiry    live chain expiry is not in the past; keyed chain exists (market hours)
     ws_ticks        per-socket tick age and watchdog state during market hours
     ws2_subs        <= WS_MAX_OPTION_SUBSCRIPTIONS (the 2026-11-23 incident)
     capture         today's manifest exists and files > 0
@@ -187,6 +188,44 @@ def check_options_fresh() -> list[Check]:
         checks.append(Check(
             f"options_agg:{symbol}", age < 10,
             f"age={age:.1f}s (limit 10s)",
+        ))
+    return checks
+
+
+def check_chain_expiry() -> list[Check]:
+    """The registered chain must be the live expiry and the keyed hash present.
+
+    Guards the stale-expiry incident: after an expiry the service used to keep
+    trading yesterday's contract with no error. Off-hours the aggregate is
+    only rewritten on ticks, so the check is skipped outside market hours.
+    """
+    now = _now_ist()
+    if not in_market_hours(now):
+        reason = ("holiday" if not _is_trading_day(now.date())
+                  else "outside market hours")
+        return [Check("chain_expiry", True, f"skipped ({reason})")]
+    today = now.strftime("%Y-%m-%d")
+    checks: list[Check] = []
+    for symbol in LIVE_INDICES:
+        expiry = (redis_cli("HGET", f"data:options_agg:{symbol}", "expiry") or "").strip()[:10]
+        if not expiry:
+            checks.append(Check(f"chain_expiry:{symbol}", False, "missing expiry"))
+            continue
+        ok = expiry >= today
+        detail = f"expiry={expiry} today={today}"
+        if not ok:
+            detail += " (STALE: expired contract)"
+        checks.append(Check(f"chain_expiry:{symbol}", ok, detail))
+        if not ok:
+            continue
+        raw = redis_cli("HLEN", f"data:options_live:{symbol}:{expiry}")
+        try:
+            fields = int(raw)
+        except ValueError:
+            fields = 0
+        checks.append(Check(
+            f"options_keyed:{symbol}", fields > 0,
+            f"data:options_live:{symbol}:{expiry} fields={fields}",
         ))
     return checks
 
@@ -390,6 +429,7 @@ def run() -> list[Check]:
         check_services,
         check_heartbeats,
         check_options_fresh,
+        check_chain_expiry,
         check_sensibull_auth,
         check_sensibull_fresh,
         check_ws_ticks,
