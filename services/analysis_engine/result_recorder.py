@@ -168,7 +168,12 @@ class ResultRecorder:
                 logger.debug("[analysis-capture] skipping non-date dir %s", date_dir.name)
                 continue
             if (cutoff - day).days > RETENTION_DAYS:
-                shutil.rmtree(date_dir, ignore_errors=True)
+                try:
+                    from lib.archive import archive_paths
+                    dest = self._root.parent / "archive" / self._root.name
+                    archive_paths(self._root, [date_dir], day.isoformat(), dest)
+                except Exception:
+                    logger.exception("[analysis-capture] archive failed for %s; keeping data", date_dir)
 
     def stop(self) -> None:
         self._stop.set()

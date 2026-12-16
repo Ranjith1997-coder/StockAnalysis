@@ -453,8 +453,13 @@ class ChainRecorder:
             except ValueError:
                 continue
             if d < cutoff:
-                shutil.rmtree(date_dir, ignore_errors=True)
-                removed += 1
+                try:
+                    from lib.archive import archive_paths
+                    dest = self._root.parent / "archive" / self._root.name
+                    archive_paths(self._root, [date_dir], d.isoformat(), dest)
+                    removed += 1
+                except Exception:
+                    logger.exception("[capture] archive failed for %s; keeping data", date_dir)
         if removed:
             logger.info("[capture] Pruned %d directory(ies) older than %d days",
                         removed, keep_days)

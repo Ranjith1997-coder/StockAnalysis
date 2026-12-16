@@ -1,0 +1,9 @@
+[Unit]
+Description=StockAnalysis archive old research data (INT-3)
+After=network.target redis-server.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/hacker/StockAnalysis
+ExecStart=/home/hacker/StockAnalysis/.venv/bin/python -m scripts.archive_data --store all
+Nice=10

@@ -133,7 +133,11 @@ def sync_unit_files():
     """Copy configs/stockanalysis*.service to the server — only units that
     are already installed there. Never installs new units; that stays a
     deliberate ops action."""
-    unit_files = sorted((REPO_ROOT / "configs").glob("stockanalysis*.service"))
+    unit_files = sorted(
+        list((REPO_ROOT / "configs").glob("stockanalysis*.service"))
+        + list((REPO_ROOT / "configs").glob("stockanalysis*.timer"))
+        + list((REPO_ROOT / "configs").glob("research-archive.*"))
+    )
     installed = {
         os.path.basename(p)
         for p in ssh("ls /etc/systemd/system/stockanalysis*.service 2>/dev/null"

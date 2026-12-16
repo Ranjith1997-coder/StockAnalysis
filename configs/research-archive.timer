@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily research-data archive (17:00 IST)
+
+[Timer]
+OnCalendar=*-*-* 17:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

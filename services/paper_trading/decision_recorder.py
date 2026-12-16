@@ -119,7 +119,12 @@ class DecisionRecorder:
                 logger.debug("[paper-decisions] skipping non-date dir %s", folder.name)
                 continue
             if (today - day).days > RETENTION_DAYS:
-                shutil.rmtree(folder, ignore_errors=True)
+                try:
+                    from lib.archive import archive_paths
+                    dest = self._root.parent / "archive" / self._root.name
+                    archive_paths(self._root, [folder], day.isoformat(), dest)
+                except Exception:
+                    logger.exception("[paper-decisions] archive failed for %s; keeping data", folder)
 
     def stop(self) -> None:
         self._stop.set()
