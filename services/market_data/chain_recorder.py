@@ -94,6 +94,7 @@ def _depth_columns() -> list[str]:
 CHAIN_COLUMNS = [
     "snapshot_id", "ts", "ts_exchange", "symbol", "expiry", "dte",
     "strike", "side", "ltp", "bid", "ask", "bid_qty", "ask_qty",
+    "bid_qty1", "ask_qty1", "last_trade_ts", "recv_ts",
     "oi", "open_oi", "prev_oi", "has_oi", "volume",
     "iv", "iv_src", "delta", "gamma", "theta", "vega", "iv_change",
     "spot", "is_core",
@@ -254,6 +255,10 @@ class ChainRecorder:
                         "ask": _f(tick.get("ask")),
                         "bid_qty": _i(tick.get("buy_qty")),
                         "ask_qty": _i(tick.get("sell_qty")),
+                        "bid_qty1": _i(tick.get("bid_qty1")),
+                        "ask_qty1": _i(tick.get("ask_qty1")),
+                        "last_trade_ts": _f(tick.get("last_trade_time")),
+                        "recv_ts": _f(tick.get("recv_ts")),
                         "oi": _i(tick.get("oi")), "open_oi": _i(tick.get("open_oi")),
                         "prev_oi": _i(tick.get("prev_oi")),
                         "has_oi": bool(tick.get("has_oi", True)),

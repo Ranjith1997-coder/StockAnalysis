@@ -38,6 +38,11 @@ def _rows(n: int = 4) -> list[dict]:
     ]
 
 
+def test_chain_columns_include_quote_metadata() -> None:
+    for col in ("bid_qty1", "ask_qty1", "last_trade_ts", "recv_ts"):
+        assert col in CHAIN_COLUMNS
+
+
 def test_flush_writes_parquet_and_manifest(tmp_path) -> None:
     recorder = ChainRecorder([_Obj("NIFTY")], root=tmp_path)
     rows = _rows(6)

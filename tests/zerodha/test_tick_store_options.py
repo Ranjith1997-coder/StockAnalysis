@@ -26,6 +26,19 @@ def _quote_tick(ltp=10.0):
     return {"last_price": ltp, "volume_traded": 5, "total_buy_quantity": 1, "total_sell_quantity": 2}
 
 
+class TestQuoteMetadata:
+    def test_depth_size_last_trade_and_receive_time_stored(self):
+        ts = TickStore()
+        tick = _full_tick(bid=99.5, ask=100.5)
+        tick["last_trade_time"] = datetime(2026, 11, 20, 9, 59, 58)
+        ts.update_option_tick(24000.0, "CE", tick)
+        e = ts.options_live[24000.0]["CE"]
+        assert e["bid_qty1"] == 75
+        assert e["ask_qty1"] == 50
+        assert e["last_trade_time"] == datetime(2026, 11, 20, 9, 59, 58).timestamp()
+        assert e["recv_ts"] > 0
+
+
 class TestBidAsk:
     def test_bid_ask_from_depth(self):
         ts = TickStore()

@@ -167,6 +167,16 @@ class TickStore:
         self._oi_session_date = today
 
     @staticmethod
+    def _best_qty(depth: dict, side: str) -> Optional[int]:
+        """Level-0 quantity from a Zerodha depth dict; None when absent/zero."""
+        try:
+            levels = depth.get(side) or []
+            qty = int(float(levels[0].get("quantity", 0) or 0)) if levels else 0
+        except (AttributeError, TypeError, ValueError, IndexError):
+            return None
+        return qty if qty > 0 else None
+
+    @staticmethod
     def _best_price(depth: dict, side: str) -> Optional[float]:
         """Best (level-0) price from a Zerodha depth dict; None when absent/zero."""
         try:
@@ -247,6 +257,27 @@ class TickStore:
                 entry["bid"] = bid
             if ask is not None:
                 entry["ask"] = ask
+            if isinstance(depth, dict):
+                best_bid_qty = self._best_qty(depth, "buy")
+                best_ask_qty = self._best_qty(depth, "sell")
+                if best_bid_qty is not None:
+                    entry["bid_qty1"] = best_bid_qty
+                if best_ask_qty is not None:
+                    entry["ask_qty1"] = best_ask_qty
+
+            # Quote metadata for INT-4 policies: when the last trade printed
+            # and when this service stored the tick (freshness from receive time,
+            # so a frozen socket ages out).
+            last_trade = tick.get("last_trade_time")
+            if last_trade is not None:
+                try:
+                    if isinstance(last_trade, datetime):
+                        last_trade = last_trade.timestamp()
+                    entry["last_trade_time"] = float(last_trade)
+                except (TypeError, ValueError) as exc:
+                    logger.debug("[TickStore] unparseable last_trade_time %r: %s",
+                                 last_trade, exc)
+            entry["recv_ts"] = time.time()
 
             # Greeks (populated by Sensibull path; absent in Zerodha ticks)
             if "delta" in tick:

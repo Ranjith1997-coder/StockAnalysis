@@ -26,7 +26,9 @@ missing, reject/skip — never read another expiry's chain.
 Field `"{strike}_{CE|PE}"` → JSON:
 `ltp, bid, ask, oi, prev_oi, open_oi, has_oi, volume, buy_qty, sell_qty,
 timestamp, open, high, low, close, depth`, plus `delta, gamma, theta, vega,
-iv, iv_change` when Sensibull is present.
+iv, iv_change` when Sensibull is present. Quote metadata: `bid_qty1`/`ask_qty1`
+(depth level-0 size), `last_trade_time` (epoch of the last trade) and
+`recv_ts` (epoch market-data stored the tick — quote age is measured from it).
 
 - `buy_qty`/`sell_qty` are **quantities**; best prices are `bid`/`ask`.
 - `has_oi=false` for quote-mode peripheral legs (OI is last-known, not fresh).

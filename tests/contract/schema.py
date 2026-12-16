@@ -108,6 +108,7 @@ OPTIONS_LIVE = HashSchema(
     json_optional=frozenset({
         "open_oi", "bid", "ask", "open", "high", "low", "close", "depth",
         "delta", "gamma", "theta", "vega", "iv", "iv_change",
+        "bid_qty1", "ask_qty1", "last_trade_time", "recv_ts",
     }),
 )
 
