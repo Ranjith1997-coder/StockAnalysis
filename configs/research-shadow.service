@@ -1,0 +1,10 @@
+[Unit]
+Description=StockAnalysis STR-0 frozen-rule shadow ledger (17:15 IST)
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/hacker/StockAnalysis
+Environment=PYTHONPATH=/home/hacker/StockAnalysis
+ExecStart=/home/hacker/StockAnalysis/.venv/bin/python -m tools.shadow.s_a_runner
+Nice=10

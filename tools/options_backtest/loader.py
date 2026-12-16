@@ -26,6 +26,9 @@ OPTIONAL_CONTEXT_COLUMNS = (
     "atm_iv_percentile", "atm_iv_near", "atm_iv_next", "next_expiry", "term_slope",
 )
 REQUIRED_CONTEXT_COLUMNS = [c for c in CONTEXT_COLUMNS if c not in OPTIONAL_CONTEXT_COLUMNS]
+# Quote metadata added in Phase 0 PR5; older captures lack these columns.
+OPTIONAL_CHAIN_COLUMNS = ("bid_qty1", "ask_qty1", "last_trade_ts", "recv_ts")
+REQUIRED_CHAIN_COLUMNS = [c for c in CHAIN_COLUMNS if c not in OPTIONAL_CHAIN_COLUMNS]
 
 
 class MissingCaptureError(RuntimeError):
@@ -100,7 +103,10 @@ def _read_parquet_tree(folder: Path, required: list[str], label: str,
 
 def load_day(root: Path | str, date: str, symbol: str) -> DayData:
     root = Path(root)
-    chain = _read_parquet_tree(root / "chain" / symbol / date, CHAIN_COLUMNS, "chain")
+    chain = _read_parquet_tree(
+        root / "chain" / symbol / date, REQUIRED_CHAIN_COLUMNS, "chain",
+        optional=OPTIONAL_CHAIN_COLUMNS,
+    )
     context = _read_parquet_tree(
         root / "context" / symbol / date,
         REQUIRED_CONTEXT_COLUMNS,

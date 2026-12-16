@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily STR-0 shadow ledger
+
+[Timer]
+OnCalendar=*-*-* 17:15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
