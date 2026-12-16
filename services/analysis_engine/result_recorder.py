@@ -29,7 +29,7 @@ COLUMNS = [
     "analysis_json", "score_result_json", "cycle_id", "job_id",
 ]
 FLUSH_INTERVAL_SECONDS = 60
-RETENTION_DAYS = 30
+RETENTION_DAYS = 365
 MIN_FREE_BYTES = 1 << 30
 
 

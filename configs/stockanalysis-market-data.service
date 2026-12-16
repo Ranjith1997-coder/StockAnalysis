@@ -11,6 +11,7 @@ WorkingDirectory=/home/hacker/StockAnalysis
 EnvironmentFile=/home/hacker/StockAnalysis/.env
 Environment=PYTHONPATH=/home/hacker/StockAnalysis
 Environment=REDIS_URL=redis://localhost:6379
+Environment=WS_WATCHDOG_MODE=enforce
 ExecStart=/home/hacker/StockAnalysis/.venv/bin/python -m services.market_data.main
 Restart=always
 RestartSec=10
