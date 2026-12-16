@@ -87,6 +87,11 @@ MTM_CYCLE_SECONDS = 3
 PINN_CONFIRM_SUPPRESS_THRESHOLD = 0.5
 PINN_CONFIRM_BOOST_THRESHOLD = 1.0
 
+
+def _pinn_mode() -> str:
+    """shadow (default): record PINN as an opinion only; enforce: old veto."""
+    return os.environ.get("PAPER_PINN_MODE", "shadow").strip().lower()
+
 _running = True
 entry_queue: "queue.Queue" = queue.Queue()
 exit_queue: "queue.Queue" = queue.Queue()
@@ -561,17 +566,33 @@ def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None
 
     # ── PINN confirmation (design doc 9.3, only for non-PINN-sourced
     # signals -- a PINN signal confirming itself would be circular) ──
-    if signal.signal_source != "PINN_MISPRICING":
+    pinn_mode = _pinn_mode()
+    if signal.signal_source == "PINN_MISPRICING":
+        if pinn_mode == "shadow":
+            record_entry_rejection(redis, signal, "pinn_shadow",
+                                   spot=_decision_spot(redis, signal.symbol),
+                                   pinn_z=get_pinn_confirmation(redis, signal))
+            return
+    else:
         pinn_z = get_pinn_confirmation(redis, signal)
         if pinn_z is not None:
             if pinn_z < PINN_CONFIRM_SUPPRESS_THRESHOLD:
-                record_entry_rejection(redis, signal, "pinn_suppressed",
-                                       spot=_decision_spot(redis, signal.symbol),
-                                       pinn_z=pinn_z)
-                logger.info("[paper-trading] %s %s suppressed by PINN (z=%.2f < %.1f)",
-                            signal.symbol, signal.strategy, pinn_z, PINN_CONFIRM_SUPPRESS_THRESHOLD)
-                return
-            if pinn_z > PINN_CONFIRM_BOOST_THRESHOLD:
+                if pinn_mode == "enforce":
+                    record_entry_rejection(redis, signal, "pinn_suppressed",
+                                           spot=_decision_spot(redis, signal.symbol),
+                                           pinn_z=pinn_z)
+                    logger.info("[paper-trading] %s %s suppressed by PINN (z=%.2f < %.1f)",
+                                signal.symbol, signal.strategy, pinn_z, PINN_CONFIRM_SUPPRESS_THRESHOLD)
+                    return
+                logger.info("[paper-trading] PINN would suppress %s %s (z=%.2f, shadow)",
+                            signal.symbol, signal.strategy, pinn_z)
+                signal.signal_context["pinn_would_veto"] = True
+                signal.signal_context["pinn_z"] = pinn_z
+                try:
+                    redis.hincrby("paper:pinn_shadow", "would_veto", 1)
+                except Exception as exc:
+                    logger.debug("[paper-trading] pinn shadow counter failed: %s", exc)
+            elif pinn_z > PINN_CONFIRM_BOOST_THRESHOLD:
                 logger.info("[paper-trading] %s %s boosted by PINN (z=%.2f > %.1f)",
                             signal.symbol, signal.strategy, pinn_z, PINN_CONFIRM_BOOST_THRESHOLD)
                 signal.signal_context["pinn_confirmed"] = True

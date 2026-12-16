@@ -73,6 +73,43 @@ class FilledLeg:
     fill_price: float    # post-slippage
 
 
+def compute_max_loss_per_lot(legs, lot_size: int) -> Optional[float]:
+    """Worst-case loss per lot at fill prices; None when a short side is unhedged."""
+    credit = sum((leg.fill_price if leg.side == "SELL" else -leg.fill_price) for leg in legs)
+    shorts = {leg.option_type: leg.strike for leg in legs if leg.side == "SELL"}
+    if not shorts:
+        return None
+    width = 0.0
+    for opt_type, short_k in shorts.items():
+        longs = [leg.strike for leg in legs if leg.side == "BUY" and leg.option_type == opt_type]
+        if not longs:
+            return None
+        far = min(longs) if opt_type == "PE" else max(longs)
+        side_width = (short_k - far) if opt_type == "PE" else (far - short_k)
+        if side_width <= 0:
+            return None
+        width = max(width, side_width)
+    return (width - credit) * lot_size
+
+
+def compute_lots_by_risk(capital: float, max_loss_per_lot: float,
+                         risk_unit_pct: float, over_max: float = 1.25):
+    """Size by worst-case loss: lots = floor(R / max loss per lot).
+
+    Returns (lots, risk_unit, flag). A single lot above R is allowed up to
+    over_max x R flagged 'over_risk_unit'; beyond that 0 lots / risk_unit_exceeded.
+    """
+    risk_unit = risk_unit_pct * capital
+    if max_loss_per_lot <= 0:
+        return 0, risk_unit, "credit_exceeds_width"
+    lots = int(risk_unit // max_loss_per_lot)
+    if lots == 0:
+        if max_loss_per_lot <= over_max * risk_unit:
+            return 1, risk_unit, "over_risk_unit"
+        return 0, risk_unit, "risk_unit_exceeded"
+    return lots, risk_unit, ""
+
+
 # ── Position sizing (docs/PAPER_TRADING_DESIGN.md section 7.5) ─────────────
 
 def compute_lots(capital: float, margin_per_lot: float, risk_pct: float) -> int:
@@ -444,14 +481,43 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         logger.warning(f"[strategy_builder] SPAN margin unavailable for {symbol}/{signal.strategy} — skipping")
         return _reject("span_unavailable")
 
-    risk_pct = RISK_PCT.get(signal.strategy, 0.05) * risk_scale
-    lots = compute_lots(account.capital, margin_per_lot, risk_pct)
+    risk_mode = os.environ.get("PAPER_RISK_MODE", "r").strip().lower()
+    risk_unit = 0.0
+    ml_per_lot = 0.0
+    risk_flag = ""
+    if risk_mode == "margin":
+        risk_pct = RISK_PCT.get(signal.strategy, 0.05) * risk_scale
+        lots = compute_lots(account.capital, margin_per_lot, risk_pct)
+    else:
+        ml = compute_max_loss_per_lot(filled_legs, lot_size)
+        if ml is None:
+            return _reject("unhedged_structure")
+        try:
+            risk_unit_pct = float(os.environ.get("PAPER_RISK_UNIT_PCT", "0.01"))
+            over_max = float(os.environ.get("PAPER_OVER_RISK_UNIT_MAX", "1.25"))
+        except ValueError:
+            risk_unit_pct, over_max = 0.01, 1.25
+        lots, risk_unit, risk_flag = compute_lots_by_risk(
+            account.capital, ml, risk_unit_pct, over_max)
+        if risk_flag == "credit_exceeds_width":
+            return _reject("credit_exceeds_width")
+        if lots == 0:
+            if details is not None:
+                details["max_loss_per_lot"] = ml
+                details["risk_unit"] = risk_unit
+            return _reject("risk_unit_exceeded")
+        ml_per_lot = ml
     # Never size past the portfolio margin cap (signal_router filter only
     # checks margin already used, not this trade's).
     headroom = MAX_PORTFOLIO_MARGIN_PCT * account.capital - account.margin_used
     lots = min(lots, max(int(headroom / margin_per_lot), 0))
+    r_multiple = (ml_per_lot * lots / risk_unit) if risk_unit else 0.0
     if details is not None:
         details["lots"] = lots
+        details["max_loss_per_lot"] = ml_per_lot
+        details["risk_unit"] = risk_unit
+        details["r_multiple"] = r_multiple
+        details["risk_flag"] = risk_flag
     if lots == 0:
         logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — "
                     f"insufficient capital/margin headroom (₹{margin_per_lot:.0f}/lot)")
@@ -488,6 +554,10 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         signal_score=signal.score,
         signal_context=signal.signal_context,
         exchange_charges_pct=exchange_pct,
+        risk_unit=risk_unit,
+        max_loss_per_lot=ml_per_lot,
+        r_multiple=r_multiple,
+        risk_flag=risk_flag,
     )
 
     # Last line of defence: a defined-risk structure can never collect more

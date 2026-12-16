@@ -230,6 +230,10 @@ class PaperPosition:
     mark_policy: str = ""               # "mid_v1" | "ltp"
     trigger_reason: str = ""            # pending confirmed price exit
     trigger_streak: int = 0
+    risk_unit: float = 0.0              # 1R in rupees at entry (0 = margin sizing)
+    max_loss_per_lot: float = 0.0
+    r_multiple: float = 0.0             # max_loss_total / risk_unit
+    risk_flag: str = ""                 # "" | "over_risk_unit"
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))

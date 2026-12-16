@@ -102,6 +102,10 @@ def _legacy_quote_policy(monkeypatch):
         monkeypatch.setenv("PAPER_MARK_POLICY", "ltp")
     if "PAPER_ENTRY_QUOTE_GATE" not in os.environ:
         monkeypatch.setenv("PAPER_ENTRY_QUOTE_GATE", "off")
+    if "PAPER_RISK_MODE" not in os.environ:
+        monkeypatch.setenv("PAPER_RISK_MODE", "margin")
+    if "PAPER_PINN_MODE" not in os.environ:
+        monkeypatch.setenv("PAPER_PINN_MODE", "enforce")
 
 
 @pytest.fixture
