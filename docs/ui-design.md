@@ -131,6 +131,110 @@ Django admin (ORM/admin fit poor for Redis/parquet read models), Grafana
 (excellent for metrics, cannot do trading state or governed writes; optional
 as an addition for Prometheus-style metrics later).
 
+
+### 4.1 How it runs end to end (hosting model)
+
+```
+phone/laptop browser (Tailscale on)
+   │  https://hacker-computer.<tailnet>  (Tailscale terminates TLS)
+   ▼
+home box (100.92.21.31)  127.0.0.1:8787
+   └─ stockanalysis-ui.service (venv python, uvicorn, MemoryMax=300M)
+        ├─ GET /            → services/ui/static/index.html (+ hashed JS/CSS assets)
+        ├─ GET /api/v1/...  → read models: Redis (pipelined), parquet (DuckDB),
+        │                     SQLite read-only, manifests, systemd/journald allowlist
+        ├─ GET /api/v1/stream (SSE) → snapshot/delta every 1–2 s
+        └─ POST/PUT /api/v1/... → auth + CSRF + validation → config_store /
+                                  paper:commands → audit
+```
+
+- The UI is **one more systemd service on the same home box**; it shares Redis
+  and the data directory with the trading services but depends on none of them
+  being up to serve pages (missing data renders as explicit stale/absent
+  states). A UI crash never affects trading; a trading service crash shows red
+  in Overview.
+- Unlike the Telegram bot (outbound long-polling to Telegram's cloud), a web
+  UI needs an **inbound listener**: uvicorn binds `127.0.0.1:8787` only;
+  `tailscale serve` proxies the Tailnet HTTPS endpoint to it. No router port
+  forward, no public DNS, no certificate management.
+- Every request is stateless against Redis/files; restarting the UI loses
+  nothing. SSE clients reconnect automatically.
+
+### 4.2 Frontend project and build pipeline
+
+```
+web/                             # React + TypeScript + Vite + Tailwind source (Node only here)
+  src/
+    main.tsx, App.tsx            # router, auth shell, SSE provider
+    api/                         # typed fetch client generated from FastAPI schema
+    pages/                       # Overview, Positions, Market, Signals, Risk, Research, Weights, Config, Ops, Audit
+    components/                  # StatPill, DataTable, ChainLadder, PayoffChart, SmileChart, DiffViewer, ConfirmDialog
+    lib/                         # formatting (₹ Indian grouping, IST clock), sse client, staleness rules
+  package.json, vite.config.ts, tailwind.config.ts, tsconfig.json
+  index.html
+
+npm run build  →  services/ui/static/   # committed/deployed artifact
+  index.html
+  assets/index-<hash>.js, index-<hash>.css, <lazy chunks>
+```
+
+- Node/npm exist only on the laptop (or CI). The server runs Python only and
+  serves the built folder; a `web/` change requires `npm run build` before
+  committing the updated `static/` output (documented in the repo; CI check
+  ensures `static/` is newer than `web/src` when both change).
+- Chart libraries are imported as ES modules and bundled/self-hosted:
+  `lightweight-charts` (candles, equity curve), `echarts` (payoff, IV smile,
+  term structure, OI/Greeks heatmaps). No CDN calls at runtime.
+- Type safety: TypeScript strict mode; API types generated from FastAPI's
+  OpenAPI schema (`openapi-typescript`) in a `npm run gen-api` script so a
+  backend field rename fails the frontend build, not production.
+- Frontend tests: Vitest for formatting/staleness logic and components; the
+  dev server talks to a local backend using JSON fixtures
+  (`python -m services.ui.fixtures --date 2026-12-16`).
+
+### 4.3 Illustrative read-model payloads
+
+```json
+// GET /api/v1/overview  (trimmed)
+{
+  "schema_version": 1,
+  "as_of": "2026-12-17T09:42:10+05:30",
+  "session": {"phase": "open", "trading_day": true, "deployed_sha": "7b0798e"},
+  "indices": [
+    {"symbol": "NIFTY", "expiry": "2026-12-22", "dte_business": 4,
+     "spot": 25793.95, "change_pct": 0.31, "agg_age_s": 0.6,
+     "chain_ok": true, "keyed_fields": 812, "dq": "OK"}
+  ],
+  "services": [{"unit": "stockanalysis-market-data", "active": true,
+                "heartbeat_age_s": 4, "status": "healthy"}],
+  "account": {"capital": 1000000.0, "realized_pnl": -3221.86,
+              "unrealized_pnl": -205.55, "open_positions": 1,
+              "open_r_used": 0.42, "entry_gate": "OPEN"},
+  "alerts": [{"ts": "...", "symbol": "NIFTY", "strategy": "CREDIT_SPREAD",
+              "action": "rejected", "reason": "stale_quote"}]
+}
+
+// GET /api/v1/positions (one open position, trimmed)
+{
+  "position_id": "...", "symbol": "SENSEX", "strategy": "IRON_CONDOR",
+  "expiry": "2026-12-17", "chain_matches": true,
+  "mark_policy": "mid", "risk_unit": 10000.0, "r_multiple": 0.71,
+  "trigger_reason": "", "trigger_streak": 0,
+  "legs": [{"strike": 83000.0, "option_type": "PE", "side": "SELL", "lots": 1,
+            "entry_premium": 123.4, "current_premium": 118.2,
+            "current_source": "mid", "quote_age_s": 1.2,
+            "bid": 117.5, "ask": 118.9, "bid_qty1": 120, "ask_qty1": 80}],
+  "unrealized_pnl": -205.55
+}
+
+// GET /api/v1/config/weights
+{
+  "domain": "weights", "version": 3, "updated_at": "...", "reason": "...",
+  "doc": {"weights": {"RSI": 15, "MACD": 15, "...": "..."},
+          "thresholds": {"MIN_NOTIFICATION_SCORE": 110, "HIGH": 90}}
+}
+```
+
 ---
 
 ## 5. Configuration and weight management (the part that replaces Telegram)
@@ -452,6 +556,45 @@ after_hash, version, reason, result}` to `config:audit`.
 - Snapshots for offline work: a CLI `python -m services.ui.fixtures --date
   2026-12-16` writes a JSON fixture of all read models for UI development
   without the server.
+
+
+### 10.1 Unit sketch
+
+```ini
+[Unit]
+Description=StockAnalysis operator UI (FastAPI + static bundle)
+After=network.target redis-server.service
+
+[Service]
+Type=simple
+User=hacker
+WorkingDirectory=/home/hacker/StockAnalysis
+EnvironmentFile=/home/hacker/StockAnalysis/.env
+Environment=PYTHONPATH=/home/hacker/StockAnalysis
+Environment=REDIS_URL=redis://localhost:6379
+ExecStart=/home/hacker/StockAnalysis/.venv/bin/python -m services.ui.main
+Restart=always
+RestartSec=5
+MemoryMax=300M
+```
+Expose once on the server: `sudo tailscale serve --bg https / 8787`.
+Smoke additions: unit active, `GET /healthz` 200, config versions readable.
+
+### 10.2 Testing strategy
+
+- **Read models**: unit tests against fixture snapshots of Redis hashes and a
+  captured day; contract test that every JSON key matches the pydantic model
+  and `schema_version`; staleness flags tested at boundary ages.
+- **Config store**: property tests for validation (ranges, reserved zero
+  weights, threshold ordering), concurrent edit conflict (optimistic version),
+  activation policy by clock, rollback, audit append-only, service ack.
+- **API/auth**: TestClient tests for login rate-limit, CSRF rejection, 401/403,
+  idempotency key replay, typed-confirmation required on destructive actions.
+- **Frontend**: Vitest for formatters/staleness/SSE reducer; one Playwright
+  smoke against the local fixture server (login → overview → open position →
+  edit draft → preview → activate → audit entry).
+- **Non-interference**: tests assert the UI service never writes `data:*`
+  keys (`grep` rule + runtime Redis MONITOR check in integration).
 
 ---
 
