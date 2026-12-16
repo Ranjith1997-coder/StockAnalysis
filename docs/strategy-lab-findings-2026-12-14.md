@@ -110,3 +110,11 @@ The lab is repeatable with `make strategy-lab ARGS="..."`; see
 `docs/strategy-lab.md`. Next iterations: recorded-gate replay (Task C),
 PINN-disabled replay for the suppression verdict, debit-spread families,
 gap/VIX regime filters, and forward paper tracking of the BANKNIFTY rule.
+
+## Parity note (2026-12-16)
+
+`tools/shadow/s_a_runner.py` replayed the frozen S-A config through the
+lab code and matched `run_20261214c/trades.csv` exactly: 5 trades,
++₹9,088.5 net (11-25, 11-27, 12-08, 12-09, 12-11). The earlier "+₹10,049"
+figure in this note was not reproducible from the saved run; the verified
+figure is ₹9,088.5. Promotion evidence uses forward rows only.
