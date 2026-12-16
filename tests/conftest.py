@@ -6,6 +6,8 @@ Provides:
 - mock_app_ctx()    : patch shared.app_ctx with a pre-populated AppContext
 - make_update()     : Telegram Update + ContextTypes mock pair
 """
+import os
+
 import pytest
 from unittest.mock import AsyncMock, MagicMock
 
@@ -91,6 +93,15 @@ class FakeAppCtx:
         self.monitor_result_counts = {"SUCCESS": 0, "NO_DATA": 0, "ERROR": 0}
         self.error_count = 0
         self.last_cycle_time = 0.0
+
+
+@pytest.fixture(autouse=True)
+def _legacy_quote_policy(monkeypatch):
+    """Pre-INT-4 tests use LTP-only ticks; production defaults remain mid/strict."""
+    if "PAPER_MARK_POLICY" not in os.environ:
+        monkeypatch.setenv("PAPER_MARK_POLICY", "ltp")
+    if "PAPER_ENTRY_QUOTE_GATE" not in os.environ:
+        monkeypatch.setenv("PAPER_ENTRY_QUOTE_GATE", "off")
 
 
 @pytest.fixture

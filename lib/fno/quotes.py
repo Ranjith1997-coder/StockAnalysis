@@ -150,11 +150,17 @@ class LegQuote:
         limit = max_spread_ticks(mid, self.tick_size, frac, floor_ticks)
         return (self.spread_ticks or 0.0) <= limit
 
+    @property
+    def entry_spread_ok(self) -> bool:
+        return self.two_sided and self._within_spread(
+            ENTRY_MAX_SPREAD_FRAC, ENTRY_MIN_SPREAD_TICKS
+        )
+
     def entry_ok(self, now: float, min_qty: int = 0) -> bool:
         age = self.age_s(now)
         if age is None or age > ENTRY_QUOTE_MAX_AGE_S:
             return False
-        if not self._within_spread(ENTRY_MAX_SPREAD_FRAC, ENTRY_MIN_SPREAD_TICKS):
+        if not self.entry_spread_ok:
             return False
         return self.bid_qty >= min_qty and self.ask_qty >= min_qty
 

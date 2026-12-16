@@ -10,6 +10,7 @@ persistence (moving keys, updating the account, notifications) to main.py.
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections import deque
 from datetime import date, datetime, time as dtime
@@ -79,7 +80,21 @@ def option_field_key(strike: float, option_type: str) -> str:
     return f"{float(strike)}_{option_type}"
 
 
-def update_leg_premiums(position: PaperPosition, options_live: dict) -> bool:
+def mark_policy() -> str:
+    return os.environ.get("PAPER_MARK_POLICY", "mid").strip().lower()
+
+
+def _parse_tick(raw):
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+    except (json.JSONDecodeError, TypeError):
+        return None
+
+
+def update_leg_premiums(position: PaperPosition, options_live: dict,
+                        now: Optional[float] = None, policy: Optional[str] = None) -> bool:
     """Update each leg's current_premium from the options_live hash.
 
     Legs with a missing/malformed tick keep their last known premium (a
@@ -87,24 +102,63 @@ def update_leg_premiums(position: PaperPosition, options_live: dict) -> bool:
     whole position for one illiquid leg) -- returns False if any leg
     couldn't be updated, purely for logging/observability upstream.
     """
+    policy = (policy or mark_policy()).strip().lower()
+    now = time.time() if now is None else float(now)
+    if policy == "mid":
+        from lib.fno.quotes import STALE_HOLD_S, LegQuote
+
     all_found = True
     for leg in position.legs:
         raw = options_live.get(option_field_key(leg.strike, leg.option_type))
-        if raw is None:
+        tick = _parse_tick(raw)
+        if policy == "mid":
+            if tick is not None:
+                quote = LegQuote.from_tick(tick)
+                mark = quote.mark(now)
+                if mark is not None:
+                    leg.current_premium = mark
+                    leg.current_source = "mid"
+                    leg.last_mark_ts = now
+                    continue
+            last_ts = float(getattr(leg, "last_mark_ts", 0.0) or 0.0)
+            if leg.current_premium > 0 and last_ts > 0 and (now - last_ts) <= STALE_HOLD_S:
+                leg.current_source = "stale"
+                continue
+            logger.warning(
+                f"[engine] {position.symbol} {position.position_id}: no valid mark for "
+                f"{leg.strike}{leg.option_type} — skipping cycle"
+            )
+            all_found = False
+            continue
+        if tick is None:
             logger.warning(
                 f"[engine] {position.symbol} {position.position_id}: no tick for "
                 f"{leg.strike}{leg.option_type}, using last known premium"
             )
             all_found = False
             continue
-        try:
-            tick = json.loads(raw)
-            ltp = float(tick.get("ltp", 0) or 0)
-            if ltp > 0:
-                leg.current_premium = ltp
-        except (json.JSONDecodeError, TypeError):
-            all_found = False
+        ltp = float(tick.get("ltp", 0) or 0)
+        if ltp > 0:
+            leg.current_premium = ltp
+            leg.current_source = "ltp"
     return all_found
+
+
+def compute_liquidation_debit(position: PaperPosition, options_live: dict) -> float:
+    """Cost to close now at the touch: shorts bought at ask, longs sold at bid."""
+    from lib.fno.quotes import LegQuote
+
+    qty = compute_qty(position)
+    total = 0.0
+    for leg in position.legs:
+        tick = _parse_tick(options_live.get(option_field_key(leg.strike, leg.option_type)))
+        price = None
+        if tick is not None:
+            price = LegQuote.from_tick(tick).liquidation_price(leg.side)
+        if price is None:
+            price = leg.current_premium
+        total += price if leg.side == "SELL" else -price
+    return total * qty
 
 
 # ── MTM computation (docs/PAPER_TRADING_DESIGN.md section 8.1 step 4) ──────
@@ -276,11 +330,17 @@ def compute_dte(expiry: str, today: date) -> int:
 
 
 def determine_exit_reason(position: PaperPosition, unrealized_pnl: float, current_debit: float,
-                           now: datetime, gamma_trap_triggered: bool = False) -> Optional[str]:
-    """Priority order: GAMMA_TRAP > stop loss > target > theta decay > square-off/expiry."""
+                           now: datetime, gamma_trap_triggered: bool = False,
+                           stop_unrealized: Optional[float] = None) -> Optional[str]:
+    """Priority order: GAMMA_TRAP > stop loss > target > theta decay > square-off/expiry.
+
+    ``stop_unrealized`` lets the stop use the liquidation debit (worst touch)
+    while the target still uses mid marks.
+    """
     if gamma_trap_triggered:
         return "GAMMA_TRAP"
-    if check_stop_loss(unrealized_pnl, position.entry_credit, compute_max_loss(position)):
+    stop_pnl = unrealized_pnl if stop_unrealized is None else stop_unrealized
+    if check_stop_loss(stop_pnl, position.entry_credit, compute_max_loss(position)):
         return "STOP_LOSS"
     if check_profit_target(unrealized_pnl, position.entry_credit):
         return "TARGET"
@@ -468,12 +528,34 @@ def evaluate_position(position: PaperPosition, redis, now: Optional[datetime] = 
         logger.debug(f"[engine] Skipping MTM for {position.symbol} — empty options_live (race)")
         return None
 
-    update_leg_premiums(position, options_live)
+    policy = mark_policy()
+    marked = update_leg_premiums(position, options_live, now=now.timestamp(), policy=policy)
+    if policy == "mid" and not marked:
+        return None
     current_debit = compute_current_debit(position)
     unrealized_pnl = compute_unrealized_pnl(position, current_debit)
+    stop_unrealized = None
+    if policy == "mid":
+        liquidation_debit = compute_liquidation_debit(position, options_live)
+        stop_unrealized = position.entry_credit - liquidation_debit
 
     exit_reason = determine_exit_reason(position, unrealized_pnl, current_debit, now,
-                                         gamma_trap_triggered=gamma_trap_triggered)
+                                         gamma_trap_triggered=gamma_trap_triggered,
+                                         stop_unrealized=stop_unrealized)
+    if policy == "mid" and exit_reason in ("STOP_LOSS", "TARGET"):
+        # Two consecutive valid marks before acting on a price exit.
+        if position.trigger_reason == exit_reason:
+            position.trigger_streak += 1
+        else:
+            position.trigger_reason, position.trigger_streak = exit_reason, 1
+        if position.trigger_streak < 2:
+            dte = compute_dte(position.expiry, now.date())
+            if check_time_squareoff(dte, now, getattr(position, "mode", "intraday")):
+                exit_reason = "EXPIRY" if dte == 0 else "SQUARE_OFF"
+            else:
+                exit_reason = None
+    elif policy == "mid":
+        position.trigger_reason, position.trigger_streak = "", 0
     if exit_reason:
         return close_position(position, exit_reason, now=now.timestamp(), options_live=options_live)
 

@@ -9,6 +9,7 @@ See docs/PAPER_TRADING_DESIGN.md section 7 for the full spec.
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass, replace
@@ -389,14 +390,30 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         logger.warning(f"[strategy_builder] No strikes selected for {symbol}/{signal.strategy}")
         return _reject("no_strikes")
 
+    from lib.fno.quotes import LegQuote
+
+    strict_quotes = os.environ.get("PAPER_ENTRY_QUOTE_GATE", "strict").strip().lower() == "strict"
+    now_ts = time.time()
     filled_legs: list[FilledLeg] = []
+    leg_quotes: list[LegQuote] = []
     for planned in planned_legs:
         tick = fetch_tick(symbol, planned.strike, planned.option_type, redis, expiry)
         if tick is None:
             logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — illiquid strike "
                         f"{planned.strike}{planned.option_type}")
             return _reject("illiquid_strike")
-        fill = get_fill_price(tick, planned.side)
+        quote = LegQuote.from_tick(tick)
+        if strict_quotes:
+            if not quote.two_sided:
+                return _reject("no_quote")
+            age = quote.age_s(now_ts)
+            if age is None or age > 10.0:
+                return _reject("stale_quote")
+            if not quote.entry_spread_ok:
+                return _reject("wide_spread")
+            fill = quote.touch(planned.side)
+        else:
+            fill = get_fill_price(tick, planned.side)
         if fill is None:
             logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — no price at "
                         f"{planned.strike}{planned.option_type}")
@@ -405,6 +422,7 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
             logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — no greeks (iv) at "
                         f"{planned.strike}{planned.option_type}")
             return _reject("no_greeks")
+        leg_quotes.append(quote)
         filled_legs.append(FilledLeg(planned.strike, planned.option_type, planned.side, fill))
 
     lot_size = span_calculator.get_lot_size(symbol, expiry)
@@ -440,6 +458,8 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         return _reject("insufficient_capital")
 
     qty = lot_size * lots
+    if strict_quotes and any(min(q.bid_qty, q.ask_qty) < qty for q in leg_quotes):
+        return _reject("insufficient_depth")
     exchange_pct = exchange_charges_pct_for(symbol)
     entry_costs = compute_entry_costs(filled_legs, qty, exchange_charges_pct=exchange_pct)
     entry_credit = compute_entry_credit(filled_legs, qty, entry_costs)

@@ -197,6 +197,8 @@ class OptionLeg:
     entry_premium: float     # per unit, after slippage
     current_premium: float = 0.0
     entry_timestamp: float = 0.0
+    current_source: str = "ltp"     # "mid" | "stale" | "ltp"
+    last_mark_ts: float = 0.0
 
 
 @dataclass
@@ -225,6 +227,9 @@ class PaperPosition:
     brokerage_per_order: float = DEFAULT_BROKERAGE_PER_ORDER
     stt_pct: float = DEFAULT_STT_PCT
     exchange_charges_pct: float = DEFAULT_EXCHANGE_CHARGES_PCT
+    mark_policy: str = ""               # "mid_v1" | "ltp"
+    trigger_reason: str = ""            # pending confirmed price exit
+    trigger_streak: int = 0
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
