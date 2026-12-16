@@ -27,7 +27,7 @@ logger = get_logger("paper-trading")
 COLUMNS = [
     "ts", "symbol", "strategy", "source", "action", "reason", "level", "score",
     "spot", "put_wall", "call_wall", "sr_level", "margin_per_lot", "lots",
-    "pinn_z", "mode",
+    "pinn_z", "mode", "max_loss_per_lot", "r_multiple", "risk_flag", "mark_policy",
 ]
 FLUSH_INTERVAL_SECONDS = 60
 RETENTION_DAYS = 730

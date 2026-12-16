@@ -88,6 +88,10 @@ PINN_CONFIRM_SUPPRESS_THRESHOLD = 0.5
 PINN_CONFIRM_BOOST_THRESHOLD = 1.0
 
 
+def position_mark_policy() -> str:
+    return os.environ.get("PAPER_MARK_POLICY", "mid").strip().lower()
+
+
 def _pinn_mode() -> str:
     """shadow (default): record PINN as an opinion only; enforce: old veto."""
     return os.environ.get("PAPER_PINN_MODE", "shadow").strip().lower()
@@ -494,7 +498,9 @@ def _decision_spot(redis, symbol: str):
 
 
 def _record_decision(signal, action: str, *, reason: str = "", spot=None,
-                     margin_per_lot=None, lots=None, pinn_z=None) -> None:
+                     margin_per_lot=None, lots=None, pinn_z=None,
+                     max_loss_per_lot=None, r_multiple=None, risk_flag=None,
+                     mark_policy=None) -> None:
     get_decision_recorder().record({
         "symbol": signal.symbol,
         "strategy": signal.strategy,
@@ -511,11 +517,17 @@ def _record_decision(signal, action: str, *, reason: str = "", spot=None,
         "lots": lots,
         "pinn_z": pinn_z if pinn_z is not None else signal.signal_context.get("pinn_z"),
         "mode": signal.mode,
+        "max_loss_per_lot": max_loss_per_lot,
+        "r_multiple": r_multiple,
+        "risk_flag": risk_flag,
+        "mark_policy": mark_policy,
     })
 
 
 def record_entry_rejection(redis, signal, reason: str, now=None, *, spot=None,
-                           margin_per_lot=None, lots=None, pinn_z=None) -> None:
+                           margin_per_lot=None, lots=None, pinn_z=None,
+                           max_loss_per_lot=None, r_multiple=None, risk_flag=None,
+                           mark_policy=None) -> None:
     """Make every blocked entry attributable (log + daily counter).
 
     The 2026-12-01 replay-vs-live gap could not be explained because rejections
@@ -535,7 +547,9 @@ def record_entry_rejection(redis, signal, reason: str, now=None, *, spot=None,
         signal.symbol, signal.strategy, signal.signal_source, reason,
     )
     _record_decision(signal, "rejected", reason=reason, spot=spot,
-                     margin_per_lot=margin_per_lot, lots=lots, pinn_z=pinn_z)
+                     margin_per_lot=margin_per_lot, lots=lots, pinn_z=pinn_z,
+                     max_loss_per_lot=max_loss_per_lot, r_multiple=r_multiple,
+                     risk_flag=risk_flag, mark_policy=mark_policy)
 
 
 def get_rejection_counts(redis, day: str) -> dict[str, int]:
@@ -613,7 +627,9 @@ def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None
         record_entry_rejection(
             redis, signal, rejection[0] if rejection else "no_position",
             spot=details.get("spot"), margin_per_lot=details.get("margin_per_lot"),
-            lots=details.get("lots"),
+            lots=details.get("lots"), max_loss_per_lot=details.get("max_loss_per_lot"),
+            r_multiple=details.get("r_multiple"), risk_flag=details.get("risk_flag"),
+            mark_policy=position_mark_policy(),
         )
         return
     with _state_lock:
@@ -629,7 +645,11 @@ def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None
         persist_new_position(redis, position)
         _record_decision(signal, "entry", spot=details.get("spot"),
                          margin_per_lot=details.get("margin_per_lot"),
-                         lots=details.get("lots"))
+                         lots=details.get("lots"),
+                         max_loss_per_lot=details.get("max_loss_per_lot"),
+                         r_multiple=details.get("r_multiple"),
+                         risk_flag=details.get("risk_flag"),
+                         mark_policy=position_mark_policy())
 
 
 def drain_signal_queues(redis, span_calculator: SpanCalculator) -> int:
