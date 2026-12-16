@@ -376,14 +376,59 @@ def read_spot(redis, symbol: str) -> Optional[float]:
     return spot if spot > 0 else None
 
 
-def settle_at_expiry(position: PaperPosition, spot: float, now: Optional[float] = None) -> PaperPosition:
-    """Cash-settle every leg at intrinsic value from spot.  No brokerage /
-    slippage on cash settlement.  NOTE: when settled a day or more after
-    expiry (service was down), the latest spot is used as the proxy for the
-    expiry-day closing spot."""
+_CLOSE_PROVIDER = None
+
+
+def get_close_provider():
+    global _CLOSE_PROVIDER
+    if _CLOSE_PROVIDER is None:
+        from lib.market.closes import ClosingIndexProvider
+        _CLOSE_PROVIDER = ClosingIndexProvider(root="data/eod/closes")
+    return _CLOSE_PROVIDER
+
+
+def settlement_close(symbol: str, expiry: str, now: datetime,
+                     last_spot: Optional[float]) -> tuple[Optional[float], str]:
+    """Official close first; last tick only after the close-publication window."""
+    import os as _os
+    from datetime import time as _dtime
+
+    if _os.environ.get("PAPER_SETTLEMENT_MODE", "official").strip().lower() == "last_tick":
+        return last_spot, "LAST_TICK"
+    try:
+        value = get_close_provider().get(symbol, expiry)
+    except Exception as exc:
+        logger.debug("[engine] closing provider error for %s: %s", symbol, exc)
+        value = None
+    if value:
+        return float(value), "OFFICIAL_CLOSE"
+    if now.time() >= _dtime(16, 30) and last_spot:
+        return last_spot, "LAST_TICK"
+    return None, ""
+
+
+def settle_at_expiry(position: PaperPosition, spot: float, now: Optional[float] = None,
+                     source: str = "LAST_TICK", value: Optional[float] = None) -> PaperPosition:
+    """Cash-settle every leg at intrinsic value from the settlement value.
+
+    Exercise STT (0.125% of intrinsic) is charged on ITM long legs only.
+    """
+    from services.paper_trading.models import compute_exercise_stt
+
+    settle_value = spot if value is None else value
     for leg in position.legs:
-        leg.current_premium = intrinsic_value(leg.strike, leg.option_type, spot)
-    return close_position(position, "EXPIRY_SETTLEMENT", now=now, settlement=True)
+        leg.current_premium = intrinsic_value(leg.strike, leg.option_type, settle_value)
+    qty = compute_qty(position)
+    charges = 0.0
+    for leg in position.legs:
+        if leg.side == "BUY" and leg.current_premium > 0:
+            charges += compute_exercise_stt(leg.current_premium, qty)
+    closed = close_position(position, "EXPIRY_SETTLEMENT", now=now, settlement=True)
+    closed.pnl = (closed.pnl or 0.0) - charges
+    closed.settlement_source = source
+    closed.settlement_value = settle_value
+    closed.settlement_charges = charges
+    return closed
 
 
 # ── Exit fills / costs / net P&L (design doc sections 5.3, 8.1 step 6) ──────
@@ -500,11 +545,13 @@ def evaluate_position(position: PaperPosition, redis, now: Optional[datetime] = 
     # intrinsic from spot instead of waiting on fresh option ticks forever.
     if is_past_expiry(position, now):
         spot = read_spot(redis, position.symbol)
-        if spot is None:
+        close_value, source = settlement_close(position.symbol, position.expiry, now, spot)
+        if close_value is None:
             logger.debug(f"[engine] {position.symbol} {position.position_id}: past expiry "
-                           f"{position.expiry} but no spot in data:tick — cannot settle yet")
+                           f"{position.expiry} — official close not available yet")
             return None
-        return settle_at_expiry(position, spot, now=now.timestamp())
+        return settle_at_expiry(position, close_value, now=now.timestamp(),
+                                source=source, value=close_value)
 
     options_agg = redis.hgetall(f"data:options_agg:{position.symbol}")
     if is_agg_data_stale(options_agg, now=now.timestamp()):
