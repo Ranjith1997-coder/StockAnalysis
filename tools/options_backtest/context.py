@@ -83,7 +83,15 @@ class ReplayContext:
                 "theta": _f(row.theta), "vega": _f(row.vega),
                 "iv_change": _f(row.iv_change),
                 "timestamp": snapshot.ts.isoformat(),
+                "recv_ts": snapshot.ts.timestamp(),
             }
+            for col in ("bid_qty1", "ask_qty1"):
+                size = _f(getattr(row, col, None))
+                if size is not None and size > 0:
+                    tick[col] = int(size)
+            trade_ts = _f(getattr(row, "last_trade_ts", None))
+            if trade_ts is not None and trade_ts > 0:
+                tick["last_trade_time"] = trade_ts
             live[f"{float(strike)}_{side}"] = json.dumps(tick)
             bucket = per_strike.setdefault(f"{float(strike):.2f}", {
                 "call_oi": 0, "put_oi": 0, "prev_call_oi": 0, "prev_put_oi": 0,

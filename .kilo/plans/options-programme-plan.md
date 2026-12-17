@@ -203,6 +203,20 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-17 (evening) — **Offline replay review of PR6–PR8**. Fixed two
+  replay gaps: `ReplayContext` now publishes `recv_ts` and, when captured,
+  `bid_qty1/ask_qty1/last_trade_time`; `Backtester` used a hard-coded 75-lot
+  for every symbol (SENSEX=20, BANKNIFTY=35 ignored → SENSEX
+  `risk_unit_exceeded`, BANKNIFTY `insufficient_depth` in replay) — now
+  `resolve_lot_sizes` falls back to conventions. 2026-12-08 with legacy
+  flags: 3 entries, −₹5,967; with mid marks + R sizing (strict gate off,
+  old capture has no top-size): same 3 entries, −₹5,777; strict gate on an
+  old capture rejects everything `insufficient_depth` as expected (columns
+  added 12-16). 2026-12-17 recorded-signal replay reproduces all 193 live
+  signals and runs the new gates, but 2 entries vs 5 live — `insufficient_depth`
+  57 from 30s snapshot top-size vs live tick-level size, which then cascades
+  into cooldown/duplicate counts. Exact execution parity needs tick-level
+  replay (DAT-4 raw tick log), not 30 s snapshots.
 - 2026-12-17 — **G0 session 1 (SENSEX expiry)**: core green — NIFTY chain
   2026-12-22 fresh, keyed chains present, mid marks on every leg, R sizing live
   (NIFTY 2 lots 0.94R, BANKNIFTY 1 lot 0.27R, SENSEX 1 lot 0.36–0.38R),

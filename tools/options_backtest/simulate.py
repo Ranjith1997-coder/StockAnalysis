@@ -9,6 +9,7 @@ from pathlib import Path
 import time_machine
 
 import common.shared as shared
+from lib.fno.conventions import FALLBACK_LOT_SIZES
 from services.analysis_engine.analyser.Analyser import AnalyserOrchestrator
 from services.analysis_engine.analyser.Futures_Analyser import FuturesAnalyser
 from services.analysis_engine.analyser.GEXAnalyser import GEXAnalyser
@@ -109,6 +110,19 @@ class BacktestResult:
     days: dict[str, DayData] = field(default_factory=dict)
 
 
+def resolve_lot_sizes(symbols, configured: dict[str, int] | None = None) -> dict[str, int]:
+    """Per-symbol lot sizes: explicit config, else the conventions fallback.
+
+    Defaulting every symbol to 75 mis-sized BANKNIFTY (35) and SENSEX (20) in
+    replay — SENSEX hit risk_unit_exceeded, BANKNIFTY insufficient_depth.
+    """
+    configured = configured or {}
+    return {
+        symbol: int(configured.get(symbol) or FALLBACK_LOT_SIZES.get(symbol, 75))
+        for symbol in symbols
+    }
+
+
 class Backtester:
     def __init__(self, config: BacktestConfig) -> None:
         self._config = config
@@ -118,7 +132,7 @@ class Backtester:
         self._outcomes: list[SignalOutcome] = []
         self._by_position: dict[str, SignalOutcome] = {}
         self._span = FixedSpan(
-            {symbol: config.lot_sizes.get(symbol, 75) for symbol in config.symbols},
+            resolve_lot_sizes(config.symbols, config.lot_sizes),
             config.margin_per_lot,
         )
         self._cycles = 0
