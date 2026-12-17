@@ -54,6 +54,7 @@ from lib.alerts import (
 )
 from services.ui.read_models import (
     build_snapshot,
+    get_latest_signals,
     get_alerts,
     get_alerts_preferences,
     get_alerts_summary,
@@ -62,6 +63,7 @@ from services.ui.read_models import (
     get_lab_runs,
     get_logs,
     get_market_snapshot,
+    get_market_intraday,
     get_ops_state,
     get_overview,
     get_positions,
@@ -283,6 +285,15 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
     async def market_snapshot(symbol: str, request: Request,
                               session: Session = Depends(current_session)):
         return await _read(get_market_snapshot, _redis(request), _settings(request), symbol)
+
+    @app.get("/api/v1/market/{symbol}/intraday")
+    async def market_intraday(symbol: str, request: Request, date: str | None = None,
+                              session: Session = Depends(current_session)):
+        return await _read(get_market_intraday, _settings(request), symbol, date)
+
+    @app.get("/api/v1/signals/latest")
+    async def signals_latest(request: Request, session: Session = Depends(current_session)):
+        return await _read(get_latest_signals, _redis(request), _settings(request))
 
     @app.get("/api/v1/research/shadow")
     async def research_shadow(request: Request, session: Session = Depends(current_session)):

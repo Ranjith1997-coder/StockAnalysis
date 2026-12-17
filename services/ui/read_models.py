@@ -27,6 +27,7 @@ from lib.alerts import (
     alerts_summary,
     default_db_path as alerts_db_path,
     get_preferences as get_alert_preferences,
+    html_to_text,
     list_alerts,
 )
 from services.paper_trading.models import (
@@ -472,6 +473,46 @@ def get_trades(settings: Settings, limit: int = 100, symbol: str | None = None,
             "count": len(rows), "items": rows}
 
 
+def _timers_state(timeout: float = 6.0) -> dict:
+    """Research timers from systemd (JSON output); never raises."""
+    try:
+        proc = subprocess.run(
+            ["systemctl", "list-timers", "research-*", "--all", "--no-pager", "-o", "json"],
+            capture_output=True, text=True, timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("[ui-read] timers unavailable: %s", exc)
+        return {"items": [], "error": str(exc)[:120]}
+    if proc.returncode != 0:
+        return {"items": [], "error": (proc.stderr or "systemctl failed").strip()[:120]}
+    try:
+        raw = json.loads(proc.stdout or "[]")
+    except ValueError as exc:
+        logger.debug("[ui-read] invalid timers json: %s", exc)
+        return {"items": [], "error": "invalid timer json"}
+
+    def _iso(us) -> str | None:
+        try:
+            value = int(us)
+        except (TypeError, ValueError):
+            return None
+        if value <= 0:
+            return None
+        try:
+            return datetime.fromtimestamp(value / 1e6, IST_TZ).isoformat(timespec="seconds")
+        except (ValueError, OSError, OverflowError):
+            return None
+
+    items = []
+    for t in raw if isinstance(raw, list) else []:
+        if not isinstance(t, dict):
+            continue
+        items.append({"unit": t.get("unit"), "activates": t.get("activates"),
+                      "next": _iso(t.get("next")), "last": _iso(t.get("last"))})
+    items.sort(key=lambda item: str(item.get("unit")))
+    return {"items": items, "error": None}
+
+
 def get_ops_state(settings: Settings, now: datetime | None = None) -> dict:
     now = _now(now)
     today = now.date().isoformat()
@@ -522,6 +563,7 @@ def get_ops_state(settings: Settings, now: datetime | None = None) -> dict:
         "archive": {"count": len(manifests), "latest": latest_archive},
         "shadow": shadow,
         "backup_target_configured": bool(os.environ.get("BACKUP_TARGET")),
+        "timers": _timers_state(),
     }
 
 
@@ -809,3 +851,126 @@ def get_alerts_summary(settings: Settings) -> dict:
 
 def get_alerts_preferences(settings: Settings) -> dict:
     return {"preferences": get_alert_preferences(alerts_db_path(settings.data_dir))}
+
+
+def get_market_intraday(settings: Settings, symbol: str,
+                        date_str: str | None = None) -> dict:
+    """Intraday spot/futures series from the captured snapshot context."""
+    import re as _re
+
+    symbol = str(symbol or "").upper()
+    if symbol not in constant.LIVE_OPTIONS_INDICES:
+        raise ValueError(f"unknown symbol {symbol!r}")
+    root = Path(settings.data_dir) / "options_history" / "context" / symbol
+    if date_str:
+        day = _validate_day(date_str)
+    else:
+        if not root.exists():
+            return {"schema_version": SCHEMA_VERSION, "symbol": symbol,
+                    "date": None, "points": [], "missing": True}
+        days = sorted(p.name for p in root.iterdir()
+                      if p.is_dir() and _re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name))
+        if not days:
+            return {"schema_version": SCHEMA_VERSION, "symbol": symbol,
+                    "date": None, "points": [], "missing": True}
+        day = days[-1]
+    files = sorted((root / day).glob("*.parquet"))
+    if not files:
+        return {"schema_version": SCHEMA_VERSION, "symbol": symbol,
+                "date": day, "points": [], "missing": True}
+    frames = []
+    for file in files:
+        try:
+            frames.append(pd.read_parquet(file))
+        except Exception as exc:
+            logger.debug("[ui-read] context file unreadable %s: %s", file, exc)
+    if not frames:
+        return {"schema_version": SCHEMA_VERSION, "symbol": symbol,
+                "date": day, "points": [], "missing": True}
+    frame = pd.concat(frames, ignore_index=True)
+    if "ts" in frame.columns:
+        frame = frame.sort_values("ts")
+    step = max(1, len(frame) // 400)
+    if step > 1:
+        frame = frame.iloc[::step]
+    points = []
+    for row in frame.to_dict("records"):
+        ts = row.get("ts")
+        if hasattr(ts, "isoformat"):
+            ts = ts.isoformat()
+        ts = str(ts)
+        if not _re.search(r"([+-]\d{2}:\d{2}|Z)$", ts):
+            ts += "+05:30"
+        iv = _f(row.get("atm_iv_near"))
+        iv_pct = round(iv * 100.0, 2) if iv is not None and iv <= 1.0 else iv
+        points.append({
+            "ts": ts, "spot": _f(row.get("spot")),
+            "future": _f(row.get("future_price")),
+            "straddle": _f(row.get("atm_straddle")),
+            "pcr": _f(row.get("live_pcr")),
+            "atm_iv": round(iv_pct, 2) if iv_pct is not None else None,
+        })
+    return {"schema_version": SCHEMA_VERSION, "symbol": symbol, "date": day,
+            "points": points, "missing": False}
+
+
+def get_latest_signals(redis, settings: Settings) -> dict:
+    """Latest analysis result per (index, mode) with score + criteria summary."""
+    client = getattr(redis, "_client", redis)
+    try:
+        entries = client.xrevrange("analysis:results", max="+", min="-", count=3000)
+    except Exception as exc:
+        logger.warning("[ui-read] analysis:results read failed: %s", exc)
+        entries = []
+    seen: dict[tuple[str, str], dict] = {}
+    for _entry_id, fields in entries or []:
+        try:
+            symbol = str(fields.get("symbol") or "")
+            if symbol not in constant.LIVE_OPTIONS_INDICES:
+                continue
+            sr_raw = fields.get("score_result_json")
+            if not sr_raw or sr_raw == "{}":
+                continue
+            score_result = json.loads(sr_raw)
+            if not isinstance(score_result, dict):
+                continue
+            mode = str(fields.get("mode") or "intraday")
+            key = (symbol, mode)
+            if key in seen:
+                continue
+            analysis = json.loads(fields.get("analysis_json") or "{}")
+            categories: dict[str, list[str]] = {}
+            setups: dict[str, Any] = {}
+            if isinstance(analysis, dict):
+                for bucket in ("BULLISH", "BEARISH", "NEUTRAL"):
+                    values = analysis.get(bucket) or {}
+                    if isinstance(values, dict):
+                        categories[bucket] = sorted(str(k) for k in values.keys())
+                        for setup_key in ("RANGE_BOUND_SETUP", "SKEW_FADE_SETUP",
+                                          "GAMMA_TRAP", "CONFLUENCE"):
+                            if setup_key in values:
+                                setups[setup_key] = values[setup_key]
+            try:
+                ts_num = float(fields.get("timestamp") or 0)
+            except (TypeError, ValueError):
+                ts_num = 0.0
+            ts_iso = (datetime.fromtimestamp(ts_num, IST_TZ).isoformat(timespec="seconds")
+                      if ts_num > 0 else None)
+            seen[key] = {
+                "symbol": symbol, "mode": mode, "ts": ts_iso,
+                "trend_found": str(fields.get("trend_found")).lower() == "true",
+                "priority": score_result.get("priority"),
+                "total_score": score_result.get("total_score"),
+                "priority_value": score_result.get("priority_value"),
+                "message_text": html_to_text(str(fields.get("message") or "")),
+                "categories": categories, "setups": setups,
+                "cycle_id": fields.get("cycle_id"),
+            }
+            if len(seen) >= 6:
+                break
+        except (ValueError, TypeError, AttributeError) as exc:
+            logger.debug("[ui-read] bad analysis result row: %s", exc)
+            continue
+    items = sorted(seen.values(),
+                   key=lambda it: (it["symbol"], 0 if it["mode"] == "intraday" else 1))
+    return {"schema_version": SCHEMA_VERSION, "count": len(items), "items": items}

@@ -1,16 +1,21 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createChart, LineSeries } from 'lightweight-charts'
+import * as echarts from 'echarts'
 import { api, ApiError, epochToIso, fmtAge, fmtDateIst, fmtInr, fmtIst, fmtNum, fmtTimeIst, istDay, type Session } from './api'
 
-type Tab = 'overview' | 'positions' | 'market' | 'decisions' | 'alerts' | 'research' | 'config' | 'audit' | 'logs'
+type Tab = 'overview' | 'positions' | 'market' | 'signals' | 'decisions' | 'alerts' | 'research' | 'risk' | 'ops' | 'config' | 'audit' | 'logs'
 type Json = Record<string, any>
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'positions', label: 'Positions' },
   { id: 'market', label: 'Market' },
+  { id: 'signals', label: 'Signals' },
   { id: 'decisions', label: 'Decisions' },
   { id: 'alerts', label: 'Alerts' },
   { id: 'research', label: 'Research' },
+  { id: 'risk', label: 'Risk' },
+  { id: 'ops', label: 'Ops' },
   { id: 'config', label: 'Config' },
   { id: 'audit', label: 'Audit' },
   { id: 'logs', label: 'Logs' },
@@ -1186,6 +1191,60 @@ function LogsPage({ onAuthFail }: { onAuthFail: () => void }) {
   )
 }
 
+function EChart({ option, height = 280 }: { option: any; height?: number }) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  const chartRef = useRef<ReturnType<typeof echarts.init> | null>(null)
+  useEffect(() => {
+    if (!ref.current) return
+    const chart = echarts.init(ref.current)
+    chartRef.current = chart
+    const onResize = () => chart.resize()
+    window.addEventListener('resize', onResize)
+    return () => { window.removeEventListener('resize', onResize); chart.dispose(); chartRef.current = null }
+  }, [])
+  useEffect(() => { chartRef.current?.setOption(option, { notMerge: true }) }, [option])
+  return <div ref={ref} style={{ width: '100%', height }} />
+}
+
+function PriceChart({ points }: { points: Json[] }) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el || points.length === 0) return
+    const chart = createChart(el, {
+      height: 280,
+      layout: { background: { color: 'transparent' }, textColor: '#94a3b8' },
+      grid: { vertLines: { color: '#1e293b' }, horzLines: { color: '#1e293b' } },
+      timeScale: { timeVisible: true, secondsVisible: false, borderColor: '#1e293b' },
+      rightPriceScale: { borderColor: '#1e293b' },
+    })
+    const spotData: any[] = []
+    const futData: any[] = []
+    for (const p of points) {
+      const t = Math.floor(new Date(String(p.ts)).getTime() / 1000)
+      if (!Number.isFinite(t)) continue
+      if (p.spot !== null && p.spot !== undefined) spotData.push({ time: t, value: Number(p.spot) })
+      if (p.future !== null && p.future !== undefined) futData.push({ time: t, value: Number(p.future) })
+    }
+    const spotSeries = chart.addSeries(LineSeries, { color: '#38bdf8', lineWidth: 2, priceLineVisible: false })
+    spotSeries.setData(spotData)
+    const futSeries = chart.addSeries(LineSeries, { color: '#f59e0b', lineWidth: 1, priceLineVisible: false })
+    futSeries.setData(futData)
+    chart.timeScale().fitContent()
+    return () => chart.remove()
+  }, [points])
+  if (points.length === 0) return <div className="text-sm text-slate-500">No intraday capture data for this session.</div>
+  return (
+    <div>
+      <div className="mb-1 flex gap-4 text-[11px] text-slate-400">
+        <span><span className="text-sky-400">—</span> Spot</span>
+        <span><span className="text-amber-400">—</span> Future</span>
+      </div>
+      <div ref={ref} className="h-[280px] w-full" />
+    </div>
+  )
+}
+
 const MARKET_SYMBOLS = ['NIFTY', 'BANKNIFTY', 'SENSEX']
 
 function fmtCompact(v: any): string {
@@ -1203,6 +1262,7 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
   const [symbol, setSymbol] = useState(initialSymbol || 'NIFTY')
   useEffect(() => { if (initialSymbol) setSymbol(initialSymbol) }, [initialSymbol])
   const [data, setData] = useState<Json | null>(null)
+  const [intraday, setIntraday] = useState<Json | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
@@ -1214,14 +1274,54 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
       setError(err instanceof Error ? err.message : 'load failed')
     }
   }, [symbol, onAuthFail])
+  const loadIntraday = useCallback(async () => {
+    try { setIntraday(await api<Json>(`/api/v1/market/${symbol}/intraday`)) } catch { /* optional */ }
+  }, [symbol])
   useEffect(() => {
     void load()
     const id = window.setInterval(() => { void load() }, 5000)
     return () => window.clearInterval(id)
   }, [load])
+  useEffect(() => {
+    void loadIntraday()
+    const id = window.setInterval(() => { void loadIntraday() }, 60000)
+    return () => window.clearInterval(id)
+  }, [loadIntraday])
 
   const snap = data?.snapshot as Json | undefined
   const strikes = (data?.strikes as Json[] | undefined) ?? []
+  const intradayPoints = (intraday?.points as Json[] | undefined) ?? []
+  const visibleStrikes = useMemo(() => {
+    if (strikes.length === 0) return []
+    let idx = strikes.findIndex((s) => s.is_atm)
+    if (idx < 0) idx = Math.floor(strikes.length / 2)
+    return strikes.slice(Math.max(0, idx - 10), Math.max(0, idx - 10) + 21)
+  }, [strikes])
+  const strikeLabels = useMemo(() => strikes.map((s) => String(s.strike)), [strikes])
+  const smileOption = useMemo(() => ({
+    backgroundColor: 'transparent',
+    tooltip: { trigger: 'axis' },
+    grid: { left: 45, right: 15, top: 28, bottom: 30 },
+    legend: { top: 0, textStyle: { color: '#cbd5e1', fontSize: 11 } },
+    xAxis: { type: 'category', data: strikeLabels, axisLabel: { color: '#94a3b8', fontSize: 10 }, axisLine: { lineStyle: { color: '#334155' } } },
+    yAxis: { type: 'value', name: 'IV %', nameTextStyle: { color: '#94a3b8' }, axisLabel: { color: '#94a3b8', fontSize: 10 }, splitLine: { lineStyle: { color: '#1e293b' } } },
+    series: [
+      { name: 'CE IV', type: 'line', smooth: true, showSymbol: false, data: strikes.map((s) => (s.ce?.iv ?? null)), lineStyle: { color: '#34d399' }, itemStyle: { color: '#34d399' } },
+      { name: 'PE IV', type: 'line', smooth: true, showSymbol: false, data: strikes.map((s) => (s.pe?.iv ?? null)), lineStyle: { color: '#f87171' }, itemStyle: { color: '#f87171' } },
+    ],
+  }), [strikes, strikeLabels])
+  const oiOption = useMemo(() => ({
+    backgroundColor: 'transparent',
+    tooltip: { trigger: 'axis' },
+    grid: { left: 55, right: 15, top: 28, bottom: 30 },
+    legend: { top: 0, textStyle: { color: '#cbd5e1', fontSize: 11 } },
+    xAxis: { type: 'category', data: visibleStrikes.map((s) => String(s.strike)), axisLabel: { color: '#94a3b8', fontSize: 10 }, axisLine: { lineStyle: { color: '#334155' } } },
+    yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10, formatter: (v: number) => fmtCompact(v) }, splitLine: { lineStyle: { color: '#1e293b' } } },
+    series: [
+      { name: 'CE OI', type: 'bar', stack: 'oi', data: visibleStrikes.map((s) => (s.ce?.oi ?? 0)), itemStyle: { color: '#10b981' } },
+      { name: 'PE OI', type: 'bar', stack: 'oi', data: visibleStrikes.map((s) => (s.pe?.oi ?? 0)), itemStyle: { color: '#ef4444' } },
+    ],
+  }), [visibleStrikes])
 
   function legCells(leg: Json | null | undefined) {
     if (!leg) return <><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></>
@@ -1277,6 +1377,17 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
           </div>
         </Card>
       )}
+      <Card title={`Intraday · spot vs futures${intraday?.date ? ` · ${intraday.date}` : ''}`}>
+        <PriceChart points={intradayPoints} />
+      </Card>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card title="IV smile (current expiry)">
+          {strikes.length > 0 ? <EChart option={smileOption} /> : <div className="text-sm text-slate-500">No chain data.</div>}
+        </Card>
+        <Card title="OI profile (ATM ±10 strikes)">
+          {visibleStrikes.length > 0 ? <EChart option={oiOption} /> : <div className="text-sm text-slate-500">No chain data.</div>}
+        </Card>
+      </div>
       <Card title={`Chain ladder (${strikes.length} strikes · ${snap?.chain_fields ?? 0} legs)`}>
         <div className="max-h-[65vh] overflow-auto">
           <table className="w-full text-sm">
@@ -1663,6 +1774,195 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
   )
 }
 
+function SignalsPage({ onAuthFail }: { onAuthFail: () => void }) {
+  const [data, setData] = useState<Json | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const load = useCallback(async () => {
+    try {
+      setData(await api<Json>('/api/v1/signals/latest'))
+      setError(null)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'load failed')
+    }
+  }, [onAuthFail])
+  useEffect(() => {
+    void load()
+    const t = window.setInterval(() => { void load() }, 30000)
+    return () => window.clearInterval(t)
+  }, [load])
+  const items = (data?.items as Json[] | undefined) ?? []
+  return (
+    <div className="space-y-4">
+      <ErrorBanner error={error} />
+      {items.length === 0 ? (
+        <div className="text-sm text-slate-500">No scored index results in the analysis stream yet (live results appear during the session).</div>
+      ) : items.map((it: Json, idx: number) => (
+        <Card key={`${String(it.symbol)}-${String(it.mode)}-${idx}`} title={`${String(it.symbol)} · ${String(it.mode)}`} right={
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Pill className={alertPriorityClass(String(it.priority || 'INFO'))}>{String(it.priority || 'INFO')}</Pill>
+            <span className="text-slate-400">score <b className="text-slate-200">{fmtNum(it.total_score, 1)}</b></span>
+            {it.trend_found ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">trend</Pill> : null}
+            <span className="text-slate-500">{fmtIst(String(it.ts))}</span>
+          </div>
+        }>
+          <div className="mb-2 flex flex-wrap gap-3 text-xs">
+            {['BULLISH', 'BEARISH', 'NEUTRAL'].map((bucket) => {
+              const names = ((it.categories as Json | undefined)?.[bucket] as string[] | undefined) ?? []
+              if (names.length === 0) return null
+              return (
+                <div key={bucket} className="flex flex-wrap items-center gap-1">
+                  <span className={`text-[10px] uppercase tracking-wide ${bucket === 'BULLISH' ? 'text-emerald-400' : bucket === 'BEARISH' ? 'text-rose-400' : 'text-slate-400'}`}>{bucket}</span>
+                  {names.map((n) => <span key={n} className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">{n}</span>)}
+                </div>
+              )
+            })}
+          </div>
+          <div className="whitespace-pre-wrap text-xs text-slate-300">{String(it.message_text || '')}</div>
+          {it.setups && Object.keys(it.setups as Json).length > 0 && (
+            <details className="mt-2 text-xs text-slate-400">
+              <summary className="cursor-pointer">Setup criteria ({Object.keys(it.setups as Json).join(', ')})</summary>
+              <pre className="mt-1 max-h-56 overflow-auto rounded bg-slate-950 p-2 text-[10px]">{JSON.stringify(it.setups, null, 2)}</pre>
+            </details>
+          )}
+        </Card>
+      ))}
+    </div>
+  )
+}
+
+function RiskPage({ snapshot }: { snapshot: Json | null }) {
+  const o = snapshot?.overview
+  if (!o) return <div className="text-sm text-slate-400">Loading risk…</div>
+  const account = o.account ?? {}
+  const positions: Json[] = o.positions ?? []
+  const capital = Number(account.capital || 0)
+  const rUnit = capital * 0.01
+  const openR = Number(account.open_r_used || 0)
+  const dailyPnl = Number(account.daily_realized_pnl ?? 0)
+  const dailyLimit = -0.03 * capital
+  const rPct = Math.min(100, Math.max(0, (openR / 5) * 100))
+  const dayPct = dailyLimit < 0 ? Math.min(100, Math.max(0, (dailyPnl / dailyLimit) * 100)) : 0
+  return (
+    <div className="space-y-4">
+      <Card title="Exposure vs risk budget (design reference limits)">
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+          <KV label="Risk unit (1R)" value={fmtInr(rUnit)} />
+          <KV label="Open R at risk" value={`${fmtNum(openR, 2)} / 5 R`} />
+          <KV label="Open positions" value={positions.length} />
+          <KV label="Day P&L" value={fmtInr(dailyPnl, 2)} />
+        </div>
+        <div className="mt-3 space-y-2">
+          <div>
+            <div className="mb-1 flex justify-between text-[11px] text-slate-400"><span>Open max loss (budget 5R)</span><span>{fmtNum(openR, 2)}R</span></div>
+            <div className="h-2 w-full rounded bg-slate-800"><div className="h-2 rounded bg-sky-500" style={{ width: `${rPct}%` }} /></div>
+          </div>
+          <div>
+            <div className="mb-1 flex justify-between text-[11px] text-slate-400"><span>Daily P&amp;L vs stop ({fmtInr(dailyLimit)})</span><span>{fmtInr(dailyPnl, 2)}</span></div>
+            <div className="h-2 w-full rounded bg-slate-800"><div className="h-2 rounded bg-amber-500" style={{ width: `${dayPct}%` }} /></div>
+          </div>
+        </div>
+        <div className="mt-2 text-[11px] text-slate-500">Reference limits: 1R per trade (max loss), 5R open max loss, −2R stop new entries / −3R flatten, ≤6 positions and ≤2 per index. Portfolio Greek/scenario/ES enforcement arrives with Phase 5; values above are current exposure.</div>
+      </Card>
+      <Card title={`Open position risk (${positions.length})`}>
+        {positions.length === 0 ? <div className="text-sm text-slate-500">No open positions.</div> : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs uppercase text-slate-500">
+                <tr><th className="py-1">Symbol</th><th>Strategy</th><th>Expiry</th><th>R multiple</th><th>Max loss/lot</th><th>Risk unit</th><th>Flag</th><th>Mark</th><th>Chain</th><th>Trigger</th></tr>
+              </thead>
+              <tbody>
+                {positions.map((p: Json, i: number) => (
+                  <tr key={p.position_id ?? i} className="border-t border-slate-800/60">
+                    <td className="py-1 font-medium">{p.symbol}</td><td>{p.strategy}</td><td>{p.expiry}</td>
+                    <td>{fmtNum(p.r_multiple, 2)}</td><td>{fmtInr(p.max_loss_per_lot)}</td><td>{fmtInr(p.risk_unit)}</td>
+                    <td>{p.risk_flag || '—'}</td><td>{p.mark_policy || '—'}</td>
+                    <td>{p.chain_matches ? 'ok' : 'mismatch'}</td>
+                    <td>{p.trigger_reason ? `${p.trigger_reason} (${p.trigger_streak ?? 0})` : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  )
+}
+
+function OpsPage({ snapshot, onAuthFail }: { snapshot: Json | null; onAuthFail: () => void }) {
+  const [ops, setOps] = useState<Json | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const load = useCallback(async () => {
+    try { setOps(await api<Json>('/api/v1/ops/state')); setError(null) } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'load failed')
+    }
+  }, [onAuthFail])
+  useEffect(() => {
+    void load()
+    const t = window.setInterval(() => { void load() }, 30000)
+    return () => window.clearInterval(t)
+  }, [load])
+  const timers = ((ops?.timers as Json | undefined)?.items as Json[] | undefined) ?? []
+  const timersError = (ops?.timers as Json | undefined)?.error as string | null | undefined
+  const services = (snapshot?.overview?.services as Json[] | undefined) ?? []
+  const capture = ops?.capture as Json | undefined
+  const archive = ops?.archive as Json | undefined
+  const shadow = ops?.shadow as Json | undefined
+  return (
+    <div className="space-y-4">
+      <ErrorBanner error={error} />
+      <Card title="Research timers" right={<button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800">Refresh</button>}>
+        {timersError && <div className="mb-2 text-xs text-amber-300">timer read error: {String(timersError)}</div>}
+        {timers.length === 0 ? <div className="text-sm text-slate-500">No timer data.</div> : (
+          <table className="w-full text-sm">
+            <thead className="text-left text-xs uppercase text-slate-500"><tr><th className="py-1">Timer</th><th>Activates</th><th>Next</th><th>Last</th></tr></thead>
+            <tbody>
+              {timers.map((t: Json, i: number) => (
+                <tr key={i} className="border-t border-slate-800/60">
+                  <td className="py-1 font-mono text-xs">{String(t.unit ?? '—')}</td>
+                  <td className="font-mono text-xs text-slate-400">{String(t.activates ?? '—')}</td>
+                  <td>{fmtIst(String(t.next ?? ''))}</td><td>{fmtIst(String(t.last ?? ''))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+        <Card title="Capture today">
+          <div className="space-y-1 text-sm">
+            <div>{capture?.present ? `${capture.files} files · ${capture.chain_keys} chain keys` : 'manifest missing'}</div>
+            <div className="text-xs text-slate-500">snapshots {fmtValue(capture?.snapshots_taken)}</div>
+          </div>
+        </Card>
+        <Card title="Archive"><div className="text-sm">{String(archive?.count ?? 0)} day(s)</div><div className="text-xs text-slate-500">latest {fmtValue((archive?.latest as Json | undefined)?.day)}</div></Card>
+        <Card title="Shadow S-A"><div className="text-sm">{shadow?.present ? `${fmtValue(shadow.rows)} rows` : 'not present'}</div><div className="text-xs text-slate-500">modified {fmtIst(String(shadow?.modified ?? ''))}</div></Card>
+        <Card title="Backup"><div className="text-sm">{ops?.backup_target_configured ? 'target configured' : 'target not configured'}</div><div className="text-xs text-slate-500">nightly 19:00</div></Card>
+      </div>
+      <Card title={`Services (${services.filter((s: Json) => s.ok).length}/${services.length} healthy)`}>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="text-left text-xs uppercase text-slate-500"><tr><th className="py-1">Service</th><th>Status</th><th>Heartbeat age</th><th>Version</th><th>Commit</th></tr></thead>
+            <tbody>
+              {services.map((s: Json, i: number) => (
+                <tr key={i} className="border-t border-slate-800/60">
+                  <td className="py-1">{String(s.name)}</td>
+                  <td><Pill className={s.ok ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}>{String(s.status)}</Pill></td>
+                  <td>{fmtAge(s.age_s as number | null)}</td>
+                  <td className="font-mono text-xs text-slate-400">{String(s.version ?? '—')}</td>
+                  <td className="font-mono text-xs text-slate-500">{String(s.commit ?? '—')}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+    </div>
+  )
+}
+
 export default function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [checking, setChecking] = useState(true)
@@ -1733,9 +2033,12 @@ export default function App() {
         {tab === 'overview' && <OverviewPage snapshot={snapshot} />}
         {tab === 'positions' && <PositionsPage snapshot={snapshot} session={session} onAuthFail={onAuthFail} />}
         {tab === 'market' && <MarketPage onAuthFail={onAuthFail} initialSymbol={marketSymbol} />}
+        {tab === 'signals' && <SignalsPage onAuthFail={onAuthFail} />}
         {tab === 'decisions' && <DecisionsPage onAuthFail={onAuthFail} />}
         {tab === 'alerts' && <AlertsPage session={session} snapshot={snapshot} onAuthFail={onAuthFail} onNavigate={onAlertNavigate} />}
         {tab === 'research' && <ResearchPage onAuthFail={onAuthFail} />}
+        {tab === 'risk' && <RiskPage snapshot={snapshot} />}
+        {tab === 'ops' && <OpsPage snapshot={snapshot} onAuthFail={onAuthFail} />}
         {tab === 'config' && <ConfigPage session={session} onAuthFail={onAuthFail} />}
         {tab === 'audit' && <AuditPage onAuthFail={onAuthFail} />}
         {tab === 'logs' && <LogsPage onAuthFail={onAuthFail} />}

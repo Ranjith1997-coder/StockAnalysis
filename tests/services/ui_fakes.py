@@ -9,6 +9,7 @@ class FakeRedis:
         self.hashes: dict[str, dict[str, str]] = {}
         self.kv: dict[str, str] = {}
         self.streams: list[tuple[str, dict]] = []
+        self.xranges: dict[str, list] = {}
         self._client = self
 
     def hgetall(self, name: str) -> dict:
@@ -39,6 +40,9 @@ class FakeRedis:
     def xadd(self, stream: str, fields: dict, maxlen: int | None = None) -> str:
         self.streams.append((stream, dict(fields)))
         return "1-0"
+
+    def xrevrange(self, name: str, max: str = "+", min: str = "-", count: int = 10):
+        return list(self.xranges.get(name, []))[:count]
 
     def scan_iter(self, pattern: str = "*"):
         keys = list(self.hashes) + list(self.kv)

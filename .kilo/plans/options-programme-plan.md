@@ -203,6 +203,16 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-17 — **UI-1 completed**: backend `GET /api/v1/market/{symbol}/intraday`
+  (captured context series with IST tz), `GET /api/v1/signals/latest` (latest
+  analysis:results per index+mode with score/priority/categories/setup
+  criteria), ops state timers (systemd JSON); frontend: Market intraday
+  spot/futures chart (TradingView Lightweight Charts), IV smile + OI profile
+  (ECharts), Signals tab, Risk tab (exposure vs reference limits), Ops tab
+  (timers, capture/archive/shadow/backup, services+versions). Bundle includes
+  chart libs (1.6 MB JS / 521 KB gzip). Tests
+  `test_ui_signals_market_ops.py` (6); make test-layers 2837 passed. Lab run
+  artefacts synced to server for Research tab.
 - 2026-12-17 — **AL-2 enabled on the server**: `ALERT_TELEGRAM_MODE=critical`
   in `.env` (all services restarted so producer fallback also honours it).
   Telegram now receives only system CRITICAL/HIGH + action_required alerts
