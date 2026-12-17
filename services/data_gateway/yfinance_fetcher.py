@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from services.common.redis_proxy import RedisProxy
 
 from lib.logging_util import get_logger
+from lib import live_quotes, market_hours
 logger = get_logger("data-gateway")
 from common.helperFunctions import get_stock_objects_from_json
 from services.common.stock_proxy import StockProxy
@@ -544,36 +545,37 @@ def fetch_live_global_quotes(redis_proxy, commodity_symbols: list[str], global_s
     ist = _ZoneInfo("Asia/Kolkata")
     rows = []
     try:
-        data = yf.download(symbols, period="5d", interval="15m", group_by="ticker",
-                           auto_adjust=True, progress=False)
-        for symbol in symbols:
-            try:
-                sym_data = data if len(symbols) == 1 else data[symbol]
-                sym_data = sym_data.dropna(how="all")
-                if sym_data.empty or "Close" not in sym_data.columns:
-                    continue
-                try:
-                    if sym_data.index.tz is None:
-                        sym_data.index = sym_data.index.tz_localize("UTC").tz_convert(ist)
-                    else:
-                        sym_data.index = sym_data.index.tz_convert(ist)
-                except Exception as tz_exc:
-                    logger.debug(f"[yfinance] live tz convert failed: {tz_exc}")
-                closes = sym_data["Close"].dropna()
-                if closes.empty:
-                    continue
-                price = float(closes.iloc[-1])
-                last_day = closes.index[-1].date()
-                prev_closes = closes[[idx.date() < last_day for idx in closes.index]]
-                prev = float(prev_closes.iloc[-1]) if len(prev_closes) else None
-                chg = round((price - prev) / prev * 100, 2) if prev else None
-                key = (yf_to_key_map or {}).get(symbol, symbol.replace(".NS", ""))
-                rows.append({"symbol": key, "price": round(price, 2), "chg_pct": chg})
-            except Exception as exc:
-                logger.debug(f"[yfinance] live quote failed for {symbol}: {exc}")
+        intraday = yf.download(symbols, period="5d", interval="15m", group_by="ticker",
+                               auto_adjust=True, progress=False)
     except Exception as exc:
-        logger.error(f"[yfinance] live global quote fetch failed: {exc}")
+        logger.error(f"[yfinance] live global intraday fetch failed: {exc}")
         return
+    try:
+        daily = yf.download(symbols, period="10d", interval="1d", group_by="ticker",
+                            auto_adjust=True, progress=False)
+    except Exception as exc:
+        logger.debug(f"[yfinance] live global daily fetch failed: {exc}")
+        daily = None
+    now = _dt.now(ist)
+    for symbol in symbols:
+        try:
+            key = (yf_to_key_map or {}).get(symbol, symbol.replace(".NS", ""))
+            lookup = live_quotes.canonical_symbol(key)
+            venue = market_hours.venue_for(lookup)
+            is_open = None
+            if venue:
+                is_open = bool(market_hours.venue_status(venue, now).get("open"))
+            quote = live_quotes.calculate_live_quote(
+                live_quotes.extract_ticker_frame(intraday, symbol),
+                live_quotes.extract_ticker_frame(daily, symbol),
+                lookup,
+                is_open=is_open,
+            )
+            if not quote:
+                continue
+            rows.append({"symbol": key, "price": quote["price"], "chg_pct": quote["chg_pct"]})
+        except Exception as exc:
+            logger.debug(f"[yfinance] live quote failed for {symbol}: {exc}")
     payload = {"ts": _dt.now(ist).isoformat(timespec="seconds"), "source": "yfinance", "quotes": rows}
     try:
         if hasattr(redis_proxy, "set_with_ttl"):

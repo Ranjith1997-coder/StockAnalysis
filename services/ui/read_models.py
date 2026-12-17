@@ -35,7 +35,7 @@ from lib.alerts import (
     list_alerts,
 )
 from lib.daily_info import list_daily_dates, load_daily_info
-from lib import market_hours
+from lib import live_quotes, market_hours
 from lib.pulse import (
     day_snapshots as pulse_day_snapshots,
     get_snapshot as pulse_get_snapshot,
@@ -1145,32 +1145,40 @@ def _yf_live_quotes(settings: Settings) -> dict | None:
     try:
         import yfinance as yf
         symbols = [yf_sym for _, yf_sym in entries]
-        data = yf.download(symbols, period="5d", interval="15m", group_by="ticker",
-                           auto_adjust=True, progress=False)
+        intraday = yf.download(symbols, period="5d", interval="15m", group_by="ticker",
+                               auto_adjust=True, progress=False)
     except Exception as exc:
         logger.debug("[ui-read] direct yf live fetch failed: %s", exc)
         return None
+    try:
+        daily = yf.download(symbols, period="10d", interval="1d", group_by="ticker",
+                            auto_adjust=True, progress=False)
+    except Exception as exc:
+        logger.debug("[ui-read] direct yf daily fetch failed: %s", exc)
+        daily = None
+    now = _now(None)
     rows = []
     for sym, yf_sym in entries:
         try:
-            frame = data if len(symbols) == 1 else data[yf_sym]
-            frame = frame.dropna(how="all")
-            if frame.empty or "Close" not in frame.columns:
+            lookup = live_quotes.canonical_symbol(sym)
+            venue = market_hours.venue_for(lookup)
+            is_open = None
+            if venue:
+                is_open = bool(market_hours.venue_status(venue, now).get("open"))
+            quote = live_quotes.calculate_live_quote(
+                live_quotes.extract_ticker_frame(intraday, yf_sym),
+                live_quotes.extract_ticker_frame(daily, yf_sym),
+                lookup,
+                is_open=is_open,
+            )
+            if not quote:
                 continue
-            closes = frame["Close"].dropna()
-            if closes.empty:
-                continue
-            price = float(closes.iloc[-1])
-            last_day = closes.index[-1].date()
-            prev = closes[[idx.date() < last_day for idx in closes.index]]
-            prev_close = float(prev.iloc[-1]) if len(prev) else None
-            chg = round((price - prev_close) / prev_close * 100, 2) if prev_close else None
-            rows.append({"symbol": sym, "price": round(price, 2), "chg_pct": chg})
+            rows.append({"symbol": sym, "price": quote["price"], "chg_pct": quote["chg_pct"]})
         except Exception as exc:
             logger.debug("[ui-read] direct quote failed for %s: %s", sym, exc)
     if not rows:
         return None
-    return {"ts": _now().isoformat(timespec="seconds"), "source": "yfinance-direct", "quotes": rows}
+    return {"ts": _now(None).isoformat(timespec="seconds"), "source": "yfinance-direct", "quotes": rows}
 
 
 def get_live_global(redis, settings: Settings, now: datetime | None = None) -> dict:

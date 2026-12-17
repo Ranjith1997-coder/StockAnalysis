@@ -1398,6 +1398,13 @@ function EChart({ option, height = 280 }: { option: any; height?: number }) {
   return <div ref={ref} style={{ width: '100%', height }} />
 }
 
+function chartIstTime(time: unknown): string {
+  if (typeof time !== 'number') return String(time ?? '')
+  return new Date(time * 1000).toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata', hour12: false, hour: '2-digit', minute: '2-digit',
+  })
+}
+
 function PriceChart({ points }: { points: Json[] }) {
   const ref = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
@@ -1407,7 +1414,11 @@ function PriceChart({ points }: { points: Json[] }) {
       height: 280,
       layout: { background: { color: 'transparent' }, textColor: '#94a3b8' },
       grid: { vertLines: { color: '#1e293b' }, horzLines: { color: '#1e293b' } },
-      timeScale: { timeVisible: true, secondsVisible: false, borderColor: '#1e293b' },
+      localization: { timeFormatter: chartIstTime },
+      timeScale: {
+        timeVisible: true, secondsVisible: false, borderColor: '#1e293b',
+        tickMarkFormatter: (time: unknown) => chartIstTime(time),
+      },
       rightPriceScale: { borderColor: '#1e293b' },
     })
     const spotData: any[] = []
