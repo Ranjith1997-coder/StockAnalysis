@@ -386,6 +386,9 @@ Each screen: panels, data source, refresh, actions.
 
 ### 6.4 Signals & Decisions
 
+> Deep-dive: every decision row expands into the full criteria trace — see
+> [`decision-detail-design.md`](./decision-detail-design.md).
+
 - **Live signals**: latest analysis results with sentiment, score, aligned
   categories, contributing analyses with weight × multiplier breakdown
   (exposes exactly which weights produced the score), composite setup state
