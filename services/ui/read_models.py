@@ -214,7 +214,7 @@ def _services(redis, now: datetime) -> list[dict]:
             "age_s": round(age, 1) if age is not None else None,
             "version": mapping.get("version"),
             "commit": mapping.get("commit"),
-            "ok": status in ("healthy", "starting") and (age is None or age < 120),
+            "ok": status in ("healthy", "starting", "idle") and (age is None or age < 120),
         })
     for core in CORE_REGISTRY_SERVICES:
         if core not in seen:

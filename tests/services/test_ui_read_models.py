@@ -78,6 +78,9 @@ def _seed_redis():
     redis.hset("service:registry:analysis-engine:w1", mapping={
         "status": "healthy", "last_heartbeat": str(now_ts - 6),
     })
+    redis.hset("service:registry:data-gateway", mapping={
+        "status": "idle", "last_heartbeat": str(now_ts - 11),
+    })
     redis.hset("paper:account", mapping=PaperAccount(
         capital=1_000_000.0, realized_pnl=-3221.86, unrealized_pnl=-205.0,
         margin_used=40000.0, available_margin=960000.0, open_positions=1,
@@ -106,6 +109,8 @@ def test_overview_shape_dq_and_services(tmp_path):
     services = {s["name"]: s for s in data["services"]}
     assert services["market-data"]["ok"] is True
     assert services["analysis-engine:w1"]["ok"] is True
+    assert services["data-gateway"]["status"] == "idle"
+    assert services["data-gateway"]["ok"] is True
     assert services["auth-service"]["status"] == "missing" and services["auth-service"]["ok"] is False
     assert data["account"]["capital"] == pytest.approx(1_000_000.0)
     assert data["account"]["open_r_used"] == pytest.approx(0.45)
