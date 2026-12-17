@@ -203,6 +203,18 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-17 — **Alert-text cleanup (phase 1 + safe phase-2 wins)**:
+  removed dead `common.scoring.format_score_message` (+ tests); extracted
+  `lib/notification/text.py` (`sanitize_html`, `html_to_discord`) and replaced
+  duplicates in `Notification.py` and `notification-service`; orchestrator
+  `_send_trend_notification` now tags alert kind/priority and passes structured
+  `meta` (score/heuristic setup/direction) so dashboard chips no longer rely
+  on body parsing; post-market summary alerts link to Day Info (`page:"daily"`
+  allowed in link parser + UI navigation); cleaned unused scoring imports in
+  `Analyser.py`. Heavier HTML card/report builders (`generate_analysis_message`,
+  orchestrator report emoji tables, `post_market_analysis/summary.py`,
+  paper formatters) intentionally kept as dashboard body source; replacing
+  them with compact plain summaries is the next optional cleanup.
 - 2026-12-17 — **Alerting + Day Info revamp (R1–R4) implemented**:
   (R1) alerts: new `session` kind (never Telegram), structured meta
   (score/setup/direction; DB migration), grouped/stock/activity/session

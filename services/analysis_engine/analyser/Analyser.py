@@ -2,11 +2,11 @@ from lib.logging_util import get_logger
 logger = get_logger("analyser")
 import common.constants as constant
 from common.scoring import (
-    calculate_score, should_notify, format_score_message,
-    NotificationPriority, ScoreResult, get_analysis_weight
+    should_notify,
+    NotificationPriority, get_analysis_weight
 )
 from .MessageFormatter import MessageFormatter
-from lib.intelligence.signal import Signal, Direction, Layer, SignalStrength, weight_to_strength
+from lib.intelligence.signal import Signal, Direction, Layer, weight_to_strength
 
 class BaseAnalyzer():
     def __init__(self) -> None:

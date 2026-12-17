@@ -2747,6 +2747,8 @@ export default function App() {
       setTab('positions')
     } else if (page === 'decision') {
       setTab('decisions')
+    } else if (page === 'daily') {
+      setTab('daily')
     }
   }, [])
   const latestAlert = snapshot?.overview?.alert_summary?.latest

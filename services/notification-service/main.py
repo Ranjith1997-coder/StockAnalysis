@@ -48,7 +48,6 @@ from common.constants import (
     DISCORD_LIVE_OPTIONS_WEBHOOK_URL,
 )
 import requests
-import re
 from services.common.metrics import incr_stock, incr_system, incr_daily
 
 _running = True
@@ -60,60 +59,10 @@ def signal_handler(signum, frame):
     _running = False
 
 
-# ═══════════════════════════════════════════════════════════════════════════
-# HTML sanitization — prevents Telegram "can't parse entities" errors
-# ═══════════════════════════════════════════════════════════════════════════
-
-# Telegram HTML supports a limited subset of tags. Any unsupported or malformed
-# tag causes a 400 error and the message is dead-lettered after 3 retries.
-_TELEGRAM_SAFE_TAGS = {"b", "strong", "i", "em", "u", "ins", "s", "strike",
-                        "del", "code", "pre", "a", "tg-spoiler", "blockquote"}
-
-
-def _sanitize_html(text: str) -> str:
-    """Sanitize HTML for Telegram's strict parser.
-
-    Fixes:
-    1. Empty tags: <code></code>, <i></i> → removed
-    2. Unsupported tags: stripped (content kept)
-    3. Unescaped &, <, > outside tags → &amp;, &lt;, &gt;
-    4. Unclosed tags: closed automatically
-    """
-    # Remove empty tags (no content between open and close)
-    text = re.sub(r"<(\w+)>\s*</\1>", "", text)
-
-    # Fix unescaped ampersands that aren't part of entities
-    text = re.sub(r"&(?!(amp|lt|gt|quot|apos|#\d+);)", "&amp;", text)
-
-    # Process all tags: keep safe ones, strip unsupported ones (keep content)
-    def _replace_tag(m):
-        full = m.group(0)
-        tag_name = m.group(1).lower()
-        if tag_name in _TELEGRAM_SAFE_TAGS:
-            return full
-        # Unsupported tag — strip it, keep any content between
-        return ""
-
-    # Remove unsupported opening tags
-    text = re.sub(r"</?([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^>]*)?>", _replace_tag, text)
-
-    # Remove leftover empty tags after stripping
-    text = re.sub(r"<(\w+)>\s*</\1>", "", text)
-
-    return text
-
-
-# ═══════════════════════════════════════════════════════════════════════════
-# Discord helpers (ported from notification/Notification.py)
-# ═══════════════════════════════════════════════════════════════════════════
-
-def _html_to_discord(text: str) -> str:
-    text = re.sub(r"<b>(.*?)</b>", r"**\1**", text, flags=re.DOTALL)
-    text = re.sub(r"<i>(.*?)</i>", r"*\1*", text, flags=re.DOTALL)
-    text = re.sub(r"<code>(.*?)</code>", r"`\1`", text, flags=re.DOTALL)
-    text = re.sub(r"<pre>(.*?)</pre>", r"```\1```", text, flags=re.DOTALL)
-    text = re.sub(r"<[^>]+>", "", text)
-    return text
+from lib.notification.text import (  # noqa: E402
+    html_to_discord as _html_to_discord,
+    sanitize_html as _sanitize_html,
+)
 
 
 def _send_discord(webhook_url: str, message: str, parse_mode: str | None = None) -> bool:

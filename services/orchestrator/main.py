@@ -544,6 +544,34 @@ def _is_range_bound_alert(stock_obj) -> bool:
     return _has_analysis(stock_obj, "NEUTRAL", "RANGE_BOUND_SETUP")
 
 
+def _alert_meta(stock_obj) -> dict:
+    """Structured fields for the dashboard alert chips (score/setup/direction)."""
+    meta: dict = {}
+    score_result = stock_obj.analysis.get("ScoreResult")
+    if score_result is not None:
+        try:
+            meta["score"] = float(score_result.total_score)
+            meta["level"] = score_result.priority.name
+            meta["direction"] = score_result.dominant_sentiment
+        except (AttributeError, TypeError, ValueError) as exc:
+            logger.debug(f"[alert_meta] score fields unavailable for {stock_obj.stock_symbol}: {exc}")
+    neutral = stock_obj.analysis.get("NEUTRAL", {}) or {}
+    for key in ("GAMMA_TRAP", "SKEW_FADE_SETUP", "RANGE_BOUND_SETUP", "OI_WALL", "GEX_WALL"):
+        if key in neutral:
+            meta["setup"] = key
+            break
+    if "direction" not in meta:
+        if stock_obj.analysis.get("BULLISH"):
+            meta["direction"] = "BULLISH"
+        elif stock_obj.analysis.get("BEARISH"):
+            meta["direction"] = "BEARISH"
+        else:
+            meta["direction"] = "NEUTRAL"
+    if "level" not in meta:
+        meta["level"] = "HIGH" if meta.get("setup") else "MEDIUM"
+    return meta
+
+
 def _send_trend_notification(stock_obj, message: str):
     """Send a trend notification with per-symbol cooldown / dedup.
 
@@ -589,7 +617,12 @@ def _send_trend_notification(stock_obj, message: str):
     except Exception as e:
         logger.debug(f"[cooldown] Redis check failed for {symbol}: {e} — sending anyway")
 
-    TELEGRAM_NOTIFICATIONS.send_notification(message, parse_mode="HTML", symbol=symbol)
+    meta = _alert_meta(stock_obj)
+    kind = "positional" if not TELEGRAM_NOTIFICATIONS.is_intraday else "intraday"
+    TELEGRAM_NOTIFICATIONS.send_notification(
+        message, parse_mode="HTML", symbol=symbol, alert_kind=kind,
+        priority=meta.get("level"), meta=meta,
+    )
     incr_stock(symbol, "alerts_trend")
     incr_system("trends_found")
     incr_daily("trends_found")
@@ -1498,7 +1531,10 @@ def positional_analysis():
             post_data = run_and_summarize_with_data()
             post_market_msgs, post_market_outputs = post_data if post_data else ([], [])
             for msg in post_market_msgs:
-                TELEGRAM_NOTIFICATIONS.send_notification(msg, parse_mode="HTML")
+                TELEGRAM_NOTIFICATIONS.send_notification(
+                    msg, parse_mode="HTML", alert_kind="positional",
+                    meta={"section": "post_market"}, link={"page": "daily"},
+                )
                 logger.info(msg)
             try:
                 from lib.daily_info import save_daily_info

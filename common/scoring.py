@@ -349,33 +349,3 @@ def should_notify(
         return True, score_result
     
     return False, score_result
-
-
-def format_score_message(stock_symbol: str, score_result: ScoreResult) -> str:
-    """
-    Format a score-based notification message.
-    
-    Args:
-        stock_symbol: Symbol of the stock
-        score_result: ScoreResult from calculate_score
-    
-    Returns:
-        Formatted message string
-    """
-    priority_emoji = {
-        NotificationPriority.LOW: "📊",
-        NotificationPriority.MEDIUM: "📈",
-        NotificationPriority.HIGH: "🔥",
-        NotificationPriority.CRITICAL: "🚨"
-    }
-    
-    emoji = priority_emoji.get(score_result.priority, "📊")
-    
-    message_parts = [
-        f"{emoji} [{score_result.priority.value}] {stock_symbol}",
-        f"Score: {score_result.total_score} (Base: {score_result.base_score}, Bonus: +{score_result.alignment_bonus})",
-        f"Sentiment: {score_result.dominant_sentiment} ({score_result.confidence_pct}% confidence)",
-        f"Signal Alignment: {score_result.signal_alignment}"
-    ]
-    
-    return "\n".join(message_parts)

@@ -194,7 +194,7 @@ def _parse_link(fields: dict) -> dict | None:
     if not isinstance(data, dict):
         return None
     page = str(data.get("page") or "")
-    if page not in ("positions", "market", "decision"):
+    if page not in ("positions", "market", "decision", "daily"):
         return None
     out = {"page": page}
     if data.get("symbol"):

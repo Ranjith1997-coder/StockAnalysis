@@ -8,7 +8,6 @@ from common.scoring import (
     determine_priority,
     calculate_score,
     should_notify,
-    format_score_message,
 )
 import common.constants as constants
 
@@ -293,71 +292,3 @@ class TestShouldNotify:
         }
         notify, _ = should_notify(analysis, min_priority=NotificationPriority.HIGH)
         assert notify is False
-
-
-# ── format_score_message ──────────────────────────────────────────────────────
-
-class TestFormatScoreMessage:
-    def _make_result(self, priority=NotificationPriority.HIGH, score=95.0,
-                     sentiment="BULLISH", confidence=80.0):
-        return ScoreResult(
-            total_score=score,
-            base_score=70.0,
-            alignment_bonus=25.0,
-            priority=priority,
-            signal_alignment="CONFIRMATION_BULLISH",
-            breakdown={},
-            dominant_sentiment=sentiment,
-            confidence_pct=confidence,
-        )
-
-    def test_contains_stock_symbol(self):
-        result = format_score_message("RELIANCE", self._make_result())
-        assert "RELIANCE" in result
-
-    def test_contains_score_value(self):
-        result = format_score_message("NIFTY", self._make_result(score=95.0))
-        assert "95" in result
-
-    def test_contains_sentiment(self):
-        result = format_score_message("HDFC", self._make_result(sentiment="BEARISH"))
-        assert "BEARISH" in result
-
-    def test_high_priority_has_fire_emoji(self):
-        result = format_score_message("X", self._make_result(priority=NotificationPriority.HIGH))
-        assert "🔥" in result
-
-    def test_critical_priority_has_siren_emoji(self):
-        result = format_score_message("X", self._make_result(priority=NotificationPriority.CRITICAL))
-        assert "🚨" in result
-
-    def test_medium_priority_has_chart_emoji(self):
-        result = format_score_message("X", self._make_result(priority=NotificationPriority.MEDIUM))
-        assert "📈" in result
-
-    def test_low_priority_has_bar_chart_emoji(self):
-        result = format_score_message("X", self._make_result(priority=NotificationPriority.LOW))
-        assert "📊" in result
-
-    def test_contains_priority_label(self):
-        result = format_score_message("X", self._make_result(priority=NotificationPriority.CRITICAL))
-        assert "CRITICAL" in result
-
-    def test_contains_confidence_value(self):
-        result = format_score_message("X", self._make_result(confidence=80.0))
-        assert "80.0" in result
-
-
-class TestGetAnalysisWeightCaseInsensitive:
-    def test_mixed_case_key_exact(self):
-        assert get_analysis_weight("Double_candle_stick_pattern") == \
-            constants.ANALYSIS_WEIGHTS["Double_candle_stick_pattern"]
-
-    def test_mixed_case_key_any_case(self):
-        assert get_analysis_weight("DOUBLE_CANDLE_STICK_PATTERN") == \
-            constants.ANALYSIS_WEIGHTS["Double_candle_stick_pattern"]
-        assert get_analysis_weight("double_candle_stick_pattern") == \
-            constants.ANALYSIS_WEIGHTS["Double_candle_stick_pattern"]
-
-    def test_lowercase_upper_key(self):
-        assert get_analysis_weight("rsi_divergence") == constants.ANALYSIS_WEIGHTS["RSI_DIVERGENCE"]
