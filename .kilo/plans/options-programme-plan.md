@@ -203,6 +203,13 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-17 — **AL-2 enabled on the server**: `ALERT_TELEGRAM_MODE=critical`
+  in `.env` (all services restarted so producer fallback also honours it).
+  Telegram now receives only system CRITICAL/HIGH + action_required alerts
+  (paper exits only if the `telegram.paper_exits` toggle is on); intraday,
+  positional, live-options and routine paper alerts are dashboard-only.
+  Verified with a synthetic CRITICAL (forwarded + sent) and a routine intraday
+  alert (stored, telegram_forward=false). `.env.template` + runbook updated.
 - 2026-12-17 — **AL-1 alerts hub + dashboard inbox implemented** (`docs/alerts-design.md`):
   `lib/alerts.py` (HTML→text, classifier kind/priority, routing policy
   all|critical|off, SQLite `data/alerts.db` WAL with dedupe/dup_count,
