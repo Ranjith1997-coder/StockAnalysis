@@ -3,7 +3,7 @@ import { createChart, LineSeries } from 'lightweight-charts'
 import * as echarts from 'echarts'
 import { api, ApiError, epochToIso, fmtAge, fmtDateIst, fmtInr, fmtIst, fmtNum, fmtTimeIst, istDay, type Session } from './api'
 
-type Tab = 'overview' | 'positions' | 'market' | 'signals' | 'decisions' | 'alerts' | 'research' | 'risk' | 'ops' | 'config' | 'audit' | 'logs'
+type Tab = 'overview' | 'positions' | 'market' | 'signals' | 'decisions' | 'alerts' | 'research' | 'risk' | 'ops' | 'weights' | 'config' | 'audit' | 'logs'
 type Json = Record<string, any>
 
 const TABS: { id: Tab; label: string }[] = [
@@ -16,6 +16,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'research', label: 'Research' },
   { id: 'risk', label: 'Risk' },
   { id: 'ops', label: 'Ops' },
+  { id: 'weights', label: 'Weights' },
   { id: 'config', label: 'Config' },
   { id: 'audit', label: 'Audit' },
   { id: 'logs', label: 'Logs' },
@@ -1803,6 +1804,7 @@ function SignalsPage({ onAuthFail }: { onAuthFail: () => void }) {
             <Pill className={alertPriorityClass(String(it.priority || 'INFO'))}>{String(it.priority || 'INFO')}</Pill>
             <span className="text-slate-400">score <b className="text-slate-200">{fmtNum(it.total_score, 1)}</b></span>
             {it.trend_found ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">trend</Pill> : null}
+            {it.weights_version ? <Pill className="bg-slate-600/20 text-slate-300 ring-slate-600/40">weights v{String(it.weights_version)}</Pill> : null}
             <span className="text-slate-500">{fmtIst(String(it.ts))}</span>
           </div>
         }>
@@ -1818,7 +1820,25 @@ function SignalsPage({ onAuthFail }: { onAuthFail: () => void }) {
               )
             })}
           </div>
+          {it.shadow && typeof it.shadow === 'object' && (
+            <div className="mb-2 text-xs text-violet-300">
+              Shadow: score <b>{fmtNum((it.shadow as Json).total_score, 1)}</b> · {(it.shadow as Json).priority} (source v{String((it.shadow as Json).source_version ?? 0)})
+            </div>
+          )}
           <div className="whitespace-pre-wrap text-xs text-slate-300">{String(it.message_text || '')}</div>
+          {it.breakdown && Object.keys(it.breakdown as Json).length > 0 && (
+            <details className="mt-2 text-xs text-slate-400">
+              <summary className="cursor-pointer">Score breakdown ({Object.keys(it.breakdown as Json).length} contributors)</summary>
+              <div className="mt-1 grid gap-1 md:grid-cols-2">
+                {Object.entries(it.breakdown as Record<string, number>).sort((a, b) => b[1] - a[1]).slice(0, 20).map(([k, v]) => (
+                  <div key={k} className="flex items-center justify-between gap-2 rounded bg-slate-950 px-2 py-0.5">
+                    <span className="truncate text-slate-300">{k}</span>
+                    <span className="font-mono text-slate-200">{fmtNum(v, 1)}</span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
           {it.setups && Object.keys(it.setups as Json).length > 0 && (
             <details className="mt-2 text-xs text-slate-400">
               <summary className="cursor-pointer">Setup criteria ({Object.keys(it.setups as Json).join(', ')})</summary>
@@ -1963,6 +1983,347 @@ function OpsPage({ snapshot, onAuthFail }: { snapshot: Json | null; onAuthFail: 
   )
 }
 
+function WeightsPage({ session, snapshot, onAuthFail }: {
+  session: Session
+  snapshot: Json | null
+  onAuthFail: () => void
+}) {
+  const [state, setState] = useState<Json | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [draft, setDraft] = useState<Json | null>(null)
+  const [preview, setPreview] = useState<Json | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [message, setMessage] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const headers = useMemo(() => ({ 'X-CSRF-Token': session.csrf }), [session.csrf])
+  const phase = snapshot?.overview?.session?.phase
+  const requiredConfirm = phase === 'open' ? 'ACTIVATE NOW' : 'ACTIVATE'
+
+  const load = useCallback(async () => {
+    try {
+      setState(await api<Json>('/api/v1/config/weights'))
+      setError(null)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'load failed')
+    }
+  }, [onAuthFail])
+  useEffect(() => { void load() }, [load])
+
+  async function openDraft(id: string) {
+    setError(null); setMessage(null); setPreview(null)
+    try {
+      const d = await api<Json>(`/api/v1/config/weights/drafts/${encodeURIComponent(id)}`)
+      setSelectedId(id); setDraft(JSON.parse(JSON.stringify(d.doc)))
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'draft load failed')
+    }
+  }
+
+  async function newDraft() {
+    setBusy(true); setError(null); setMessage(null); setPreview(null)
+    try {
+      const d = await api<Json>('/api/v1/config/weights/drafts', { method: 'POST', headers, body: JSON.stringify({ reason: '' }) })
+      setSelectedId(d.draft_id); setDraft(JSON.parse(JSON.stringify(d.doc)))
+      await load()
+      setMessage(`Draft ${d.draft_id} created from v${d.base_version}`)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'draft create failed')
+    } finally { setBusy(false) }
+  }
+
+  function setWeight(key: string, value: number) {
+    setDraft((prev) => prev ? { ...prev, weights: { ...(prev.weights as Json), [key]: value } } : prev)
+  }
+  function setThreshold(path: string[], value: number) {
+    setDraft((prev) => {
+      if (!prev) return prev
+      const th = JSON.parse(JSON.stringify(prev.thresholds ?? {}))
+      let cur: any = th
+      for (let i = 0; i < path.length - 1; i++) cur = cur[path[i]] ?? (cur[path[i]] = {})
+      cur[path[path.length - 1]] = value
+      return { ...prev, thresholds: th }
+    })
+  }
+
+  async function saveDraft() {
+    if (!selectedId || !draft) return
+    setBusy(true); setError(null); setMessage(null)
+    try {
+      await api<Json>(`/api/v1/config/weights/drafts/${encodeURIComponent(selectedId)}`, { method: 'PUT', headers, body: JSON.stringify({ doc: draft }) })
+      setMessage('Draft saved')
+      await load()
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'save failed')
+    } finally { setBusy(false) }
+  }
+
+  async function runPreview() {
+    if (!selectedId) return
+    setBusy(true); setError(null); setMessage(null)
+    try {
+      // save first so preview scores exactly what is in the editor
+      await api(`/api/v1/config/weights/drafts/${encodeURIComponent(selectedId)}`, { method: 'PUT', headers, body: JSON.stringify({ doc: draft }) })
+      setPreview(await api<Json>(`/api/v1/config/weights/drafts/${encodeURIComponent(selectedId)}/preview`, { method: 'POST', headers, body: JSON.stringify({ sessions: 3 }) }))
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'preview failed')
+    } finally { setBusy(false) }
+  }
+
+  async function shadowDraft() {
+    if (!selectedId) return
+    setBusy(true); setError(null); setMessage(null)
+    try {
+      await api('/api/v1/config/weights/shadow', { method: 'POST', headers, body: JSON.stringify({ draft_id: selectedId }) })
+      setMessage(`Shadow activated from draft ${selectedId}`)
+      await load()
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'shadow failed')
+    } finally { setBusy(false) }
+  }
+
+  async function activateDraft() {
+    if (!selectedId) return
+    const reason = window.prompt('Reason for activation (audited):')?.trim()
+    if (!reason) return
+    const confirm = window.prompt(`Type ${requiredConfirm} to activate weights from draft ${selectedId}`)
+    if (!confirm || confirm.trim().toUpperCase() !== requiredConfirm) return
+    setBusy(true); setError(null); setMessage(null)
+    try {
+      await api(`/api/v1/config/weights/drafts/${encodeURIComponent(selectedId)}`, { method: 'PUT', headers, body: JSON.stringify({ doc: draft }) })
+      const res = await api<Json>(`/api/v1/config/weights/drafts/${encodeURIComponent(selectedId)}/activate`, { method: 'POST', headers, body: JSON.stringify({ reason, confirm }) })
+      setMessage(`Activated weights v${(res.active as Json).version} (${Object.keys(res.changed as Json ?? {}).length} change(s))`)
+      setSelectedId(null); setDraft(null); setPreview(null)
+      await load()
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'activation failed')
+    } finally { setBusy(false) }
+  }
+
+  async function discardDraft() {
+    if (!selectedId) return
+    if (!window.confirm(`Discard draft ${selectedId}?`)) return
+    setBusy(true); setError(null); setMessage(null)
+    try {
+      await api(`/api/v1/config/weights/drafts/${encodeURIComponent(selectedId)}`, { method: 'DELETE', headers })
+      setSelectedId(null); setDraft(null); setPreview(null); setMessage('Draft discarded')
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'discard failed')
+    } finally { setBusy(false) }
+  }
+
+  async function rollback(version: number) {
+    const reason = window.prompt(`Reason for rolling back to v${version} (audited):`)?.trim()
+    if (!reason) return
+    const confirm = window.prompt(`Type ${requiredConfirm} to roll back to v${version}`)
+    if (!confirm || confirm.trim().toUpperCase() !== requiredConfirm) return
+    setBusy(true); setError(null); setMessage(null)
+    try {
+      const res = await api<Json>('/api/v1/config/weights/rollback', { method: 'POST', headers, body: JSON.stringify({ version, reason, confirm }) })
+      setMessage(`Rolled back — new active version v${(res.active as Json).version}`)
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'rollback failed')
+    } finally { setBusy(false) }
+  }
+
+  async function clearShadow() {
+    setBusy(true)
+    try {
+      await api('/api/v1/config/weights/shadow', { method: 'DELETE', headers })
+      setMessage('Shadow cleared'); await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'shadow clear failed')
+    } finally { setBusy(false) }
+  }
+
+  const active = state?.active as Json | null | undefined
+  const shadow = state?.shadow as Json | null | undefined
+  const defaults = (state?.defaults as Json | undefined) ?? {}
+  const schema = (state?.schema as Json | undefined) ?? {}
+  const groups = (schema.groups as Record<string, string[]> | undefined) ?? {}
+  const drafts = (state?.drafts as Json[] | undefined) ?? []
+  const versions = (state?.versions as Json[] | undefined) ?? []
+  const acks = (state?.acks as Record<string, number> | undefined) ?? {}
+  const activeWeights = ((active?.doc as Json | undefined)?.weights as Record<string, number> | undefined) ?? (defaults.weights as Record<string, number> | undefined) ?? {}
+  const defaultWeights = (defaults.weights as Record<string, number> | undefined) ?? {}
+  const draftWeights = (draft?.weights as Record<string, number> | undefined) ?? {}
+  const draftThresholds = (draft?.thresholds as Json | undefined) ?? {}
+  const reserved = new Set<string>((schema.reserved_zero as string[] | undefined) ?? [])
+
+  return (
+    <div className="space-y-4">
+      <ErrorBanner error={error} />
+      {message && <div className="rounded border border-emerald-700 bg-emerald-950/40 px-2 py-1 text-xs text-emerald-200">{message}</div>}
+      <Card title="Active weights" right={<button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800">Refresh</button>}>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+          <KV label="Version" value={active ? `v${active.version}` : 'v0 (code defaults)'} />
+          <KV label="Updated" value={active?.updated_at ? fmtIst(String(active.updated_at)) : '—'} />
+          <KV label="By" value={active?.updated_by} />
+          <KV label="Reason" value={active?.reason} />
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+          <span>Service acks:</span>
+          {Object.keys(acks).length === 0 ? <span className="text-slate-500">none yet (workers ack within 5 s of loading)</span> :
+            Object.entries(acks).map(([svc, ver]) => (
+              <Pill key={svc} className={Number(active?.version) === Number(ver) ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-amber-500/15 text-amber-300 ring-amber-500/30'}>
+                {svc} → v{ver}
+              </Pill>
+            ))}
+        </div>
+        {shadow && (
+          <div className="mt-2 flex flex-wrap items-center gap-2 rounded border border-violet-800/60 bg-violet-950/20 px-2 py-1 text-xs text-violet-200">
+            Shadow active: draft {String(shadow.source_draft)} (source v{String(shadow.source_version)}, {fmtIst(String(shadow.created_at))})
+            <button disabled={busy} onClick={() => void clearShadow()} className="rounded border border-violet-700 px-2 py-0.5 hover:bg-violet-900/40">Clear shadow</button>
+          </div>
+        )}
+      </Card>
+
+      <Card title="Drafts" right={<button disabled={busy} onClick={() => void newDraft()} className="rounded bg-sky-600 px-2 py-1 text-xs text-white hover:bg-sky-500 disabled:opacity-40">New draft from active</button>}>
+        {drafts.length === 0 ? <div className="text-sm text-slate-500">No drafts. Create one to edit weights without touching the active version.</div> : (
+          <div className="flex flex-wrap gap-2">
+            {drafts.map((d: Json) => (
+              <button key={String(d.draft_id)} onClick={() => void openDraft(String(d.draft_id))}
+                className={`rounded border px-2 py-1 text-xs ${selectedId === d.draft_id ? 'border-sky-500 bg-sky-500/15 text-sky-200' : 'border-slate-700 text-slate-300 hover:bg-slate-800'}`}>
+                {String(d.draft_id)} · base v{String(d.base_version)} · {fmtIst(String(d.updated_at))}
+              </button>
+            ))}
+          </div>
+        )}
+        {draft && selectedId && (
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button disabled={busy} onClick={() => void saveDraft()} className="rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800 disabled:opacity-40">Save draft</button>
+            <button disabled={busy} onClick={() => void runPreview()} className="rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800 disabled:opacity-40">Preview (last 3 sessions)</button>
+            <button disabled={busy} onClick={() => void shadowDraft()} className="rounded border border-violet-700 px-2 py-1 text-xs text-violet-200 hover:bg-violet-950/40 disabled:opacity-40">Activate shadow</button>
+            <button disabled={busy} onClick={() => void activateDraft()} className="rounded bg-emerald-600 px-2 py-1 text-xs text-white hover:bg-emerald-500 disabled:opacity-40">Activate (type {requiredConfirm})</button>
+            <button disabled={busy} onClick={() => void discardDraft()} className="rounded border border-rose-700 px-2 py-1 text-xs text-rose-200 hover:bg-rose-950/40 disabled:opacity-40">Discard draft</button>
+          </div>
+        )}
+      </Card>
+
+      {draft && (
+        <>
+          <Card title={`Thresholds — draft ${selectedId}`}>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              {['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map((level) => (
+                <label key={level} className="text-xs text-slate-400">{level} priority ≥
+                  <input type="number" value={Number((draftThresholds.NOTIFICATION_PRIORITY as Json | undefined)?.[level] ?? 0)}
+                    onChange={(e) => setThreshold(['NOTIFICATION_PRIORITY', level], Number(e.target.value))}
+                    className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100" />
+                </label>
+              ))}
+              <label className="text-xs text-slate-400">MIN score (intraday)
+                <input type="number" value={Number(draftThresholds.MIN_NOTIFICATION_SCORE ?? 0)}
+                  onChange={(e) => setThreshold(['MIN_NOTIFICATION_SCORE'], Number(e.target.value))}
+                  className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100" />
+              </label>
+              <label className="text-xs text-slate-400">MIN score (positional)
+                <input type="number" value={Number(draftThresholds.MIN_NOTIFICATION_SCORE_POSITIONAL ?? 0)}
+                  onChange={(e) => setThreshold(['MIN_NOTIFICATION_SCORE_POSITIONAL'], Number(e.target.value))}
+                  className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100" />
+              </label>
+              {['ALL_BULLISH', 'ALL_BEARISH', 'MIXED', 'CONFIRMATION'].map((k) => (
+                <label key={k} className="text-xs text-slate-400">{k} bonus
+                  <input type="number" step="0.05" value={Number((draftThresholds.SIGNAL_ALIGNMENT_BONUS as Json | undefined)?.[k] ?? 1)}
+                    onChange={(e) => setThreshold(['SIGNAL_ALIGNMENT_BONUS', k], Number(e.target.value))}
+                    className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-sm text-slate-100" />
+                </label>
+              ))}
+            </div>
+          </Card>
+          {Object.entries(groups).map(([group, keys]) => (
+            <Card key={group} title={`Weights — ${group} (${keys.length})`}>
+              <div className="max-h-[45vh] overflow-auto">
+                <table className="w-full text-sm">
+                  <thead className="sticky top-0 bg-slate-900 text-left text-xs uppercase text-slate-500">
+                    <tr><th className="py-1">Analysis</th><th>Default</th><th>Active</th><th>Draft</th></tr>
+                  </thead>
+                  <tbody>
+                    {keys.map((key) => (
+                      <tr key={key} className="border-t border-slate-800/60">
+                        <td className="py-1 text-xs">{key}{reserved.has(key) && <span className="ml-1 text-slate-500">(reserved 0)</span>}</td>
+                        <td className="text-xs text-slate-500">{String(defaultWeights[key] ?? '—')}</td>
+                        <td className="text-xs text-slate-400">{String(activeWeights[key] ?? '—')}</td>
+                        <td>
+                          <input type="number" min={0} max={40} disabled={reserved.has(key)}
+                            value={Number(draftWeights[key] ?? 0)}
+                            onChange={(e) => setWeight(key, Number(e.target.value))}
+                            className="w-20 rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-sm text-slate-100 disabled:opacity-40" />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          ))}
+        </>
+      )}
+
+      {preview && (
+        <Card title={`Preview — active v${String(preview.active_version)} vs draft`}>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-6">
+            <KV label="Samples" value={preview.samples} />
+            <KV label="Active alerts" value={preview.active_alerts} />
+            <KV label="Draft alerts" value={preview.draft_alerts} />
+            <KV label="Changed alerts" value={preview.changed_alerts} />
+            <KV label="Active mean" value={preview.active_mean_score} />
+            <KV label="Draft mean" value={preview.draft_mean_score} />
+          </div>
+          <div className="mt-2 text-xs text-slate-400">Deltas: {Object.keys((preview.deltas as Json) ?? {}).length} field(s) changed</div>
+          {(preview.top_changes as Json[] | undefined)?.length ? (
+            <div className="mt-2 overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead className="text-left uppercase text-slate-500"><tr><th className="py-1">Time</th><th>Symbol</th><th>Mode</th><th>Active</th><th>Draft</th><th>Δ</th><th>Priorities</th></tr></thead>
+                <tbody>
+                  {(preview.top_changes as Json[]).map((c: Json, i: number) => (
+                    <tr key={i} className="border-t border-slate-800/60">
+                      <td className="py-0.5 text-slate-400">{String(c.ts).slice(11, 19)}</td>
+                      <td>{String(c.symbol)}</td><td>{String(c.mode)}</td>
+                      <td>{fmtNum(c.active_score, 1)}</td><td>{fmtNum(c.draft_score, 1)}</td>
+                      <td className={Number(c.delta) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{Number(c.delta) >= 0 ? '+' : ''}{fmtNum(c.delta, 1)}</td>
+                      <td className="text-slate-400">{String(c.active_priority)} → {String(c.draft_priority)}{c.active_alert !== c.draft_alert ? ' · alert change' : ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <div className="mt-2 text-xs text-slate-500">No stored analysis samples re-scored (analysis_history empty or no changes).</div>}
+        </Card>
+      )}
+
+      <Card title="Versions">
+        {versions.length === 0 ? <div className="text-sm text-slate-500">No activated versions yet (code defaults in effect, v0).</div> : (
+          <table className="w-full text-sm">
+            <thead className="text-left text-xs uppercase text-slate-500"><tr><th className="py-1">Version</th><th>Updated</th><th>By</th><th>Reason</th><th>Parent</th><th></th></tr></thead>
+            <tbody>
+              {versions.map((v: Json) => (
+                <tr key={String(v.version)} className="border-t border-slate-800/60">
+                  <td className="py-1 font-medium">v{String(v.version)}{Number(active?.version) === Number(v.version) ? ' · active' : ''}</td>
+                  <td>{fmtIst(String(v.updated_at ?? ''))}</td><td>{String(v.updated_by ?? '—')}</td>
+                  <td className="text-slate-400">{String(v.reason ?? '—')}</td><td>{v.parent_version ? `v${String(v.parent_version)}` : '—'}</td>
+                  <td>{Number(active?.version) !== Number(v.version) && (
+                    <button disabled={busy} onClick={() => void rollback(Number(v.version))}
+                      className="rounded border border-amber-700 px-2 py-0.5 text-xs text-amber-200 hover:bg-amber-950/40 disabled:opacity-40">Rollback</button>
+                  )}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Card>
+    </div>
+  )
+}
+
 export default function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [checking, setChecking] = useState(true)
@@ -2039,6 +2400,7 @@ export default function App() {
         {tab === 'research' && <ResearchPage onAuthFail={onAuthFail} />}
         {tab === 'risk' && <RiskPage snapshot={snapshot} />}
         {tab === 'ops' && <OpsPage snapshot={snapshot} onAuthFail={onAuthFail} />}
+        {tab === 'weights' && <WeightsPage session={session} snapshot={snapshot} onAuthFail={onAuthFail} />}
         {tab === 'config' && <ConfigPage session={session} onAuthFail={onAuthFail} />}
         {tab === 'audit' && <AuditPage onAuthFail={onAuthFail} />}
         {tab === 'logs' && <LogsPage onAuthFail={onAuthFail} />}

@@ -276,12 +276,31 @@ def process_job(
             logger.error(f"[worker] {symbol}: message generation error: {e}")
 
     analysis_json = json.dumps(stock.analysis, default=str)
-    score_result_json = json.dumps(
-        {"total_score": score_result.total_score, "priority": score_result.priority.name,
-         "priority_value": score_result.priority.value}
-        if score_result else {},
-        default=str,
-    )
+    if score_result:
+        payload = {
+            "total_score": score_result.total_score,
+            "base_score": score_result.base_score,
+            "alignment_bonus": score_result.alignment_bonus,
+            "priority": score_result.priority.name,
+            "priority_value": score_result.priority.value,
+            "signal_alignment": score_result.signal_alignment,
+            "dominant_sentiment": score_result.dominant_sentiment,
+            "confidence_pct": score_result.confidence_pct,
+            "breakdown": score_result.breakdown,
+            "weights_version": int(getattr(score_result, "weights_version", 0) or 0),
+        }
+        shadow = getattr(score_result, "shadow", None)
+        if shadow:
+            payload["shadow"] = shadow
+        score_result_json = json.dumps(payload, default=str)
+        if payload["weights_version"]:
+            try:
+                from lib import config_store
+                config_store.ack(redis, "weights", payload["weights_version"], "analysis-engine")
+            except Exception as exc:
+                logger.debug(f"[worker] weights ack failed: {exc}")
+    else:
+        score_result_json = "{}"
 
     duration_ms = int((time.time() - start) * 1000)
     _record_metrics(symbol, "SUCCESS", duration_ms, trend=trend_found)

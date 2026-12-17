@@ -203,6 +203,18 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-17 — **UI-2 implemented**: `lib/config_store.py` (versioned weights
+  docs, drafts, validation incl. reserved-zero keys/threshold ordering, shadow,
+  activate/rollback, acks, YAML mirror); `common/scoring.py` applies active
+  weights/thresholds with 5 s cache, evaluates shadow, stamps weights_version;
+  analysis worker serializes breakdown/version/shadow and acks; paper decision
+  traces stamp config_versions.weights; UI API `/api/v1/config/weights` +
+  drafts/preview/activate/rollback/shadow/versions with audit; **Weights tab**
+  (draft editor grouped by category, thresholds, preview report, shadow,
+  activate with typed confirm + market-hours rule, versions/rollback, acks);
+  Signals tab shows weights version, shadow score and score breakdown.
+  Tests: `test_config_store.py` (5), `test_ui_weights_api.py` (1) + scoring
+  suite; docs/config-store.md.
 - 2026-12-17 — **UI-1 completed**: backend `GET /api/v1/market/{symbol}/intraday`
   (captured context series with IST tz), `GET /api/v1/signals/latest` (latest
   analysis:results per index+mode with score/priority/categories/setup

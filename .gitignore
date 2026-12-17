@@ -79,3 +79,6 @@ artifacts/
 
 # UI frontend
 web/node_modules/
+
+# UI-2 runtime config mirror
+configs/runtime/

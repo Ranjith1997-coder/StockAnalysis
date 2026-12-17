@@ -44,6 +44,26 @@ class FakeRedis:
     def xrevrange(self, name: str, max: str = "+", min: str = "-", count: int = 10):
         return list(self.xranges.get(name, []))[:count]
 
+    def delete(self, *names: str) -> int:
+        n = 0
+        for name in names:
+            if name in self.hashes:
+                del self.hashes[name]
+                n += 1
+            if name in self.kv:
+                del self.kv[name]
+                n += 1
+        return n
+
+    def hdel(self, name: str, *fields: str) -> int:
+        h = self.hashes.get(name, {})
+        removed = 0
+        for field in fields:
+            if field in h:
+                del h[field]
+                removed += 1
+        return removed
+
     def scan_iter(self, pattern: str = "*"):
         keys = list(self.hashes) + list(self.kv)
         return (k for k in keys if fnmatch.fnmatch(k, pattern))

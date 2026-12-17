@@ -964,6 +964,9 @@ def get_latest_signals(redis, settings: Settings) -> dict:
                 "priority_value": score_result.get("priority_value"),
                 "message_text": html_to_text(str(fields.get("message") or "")),
                 "categories": categories, "setups": setups,
+                "breakdown": score_result.get("breakdown"),
+                "shadow": score_result.get("shadow"),
+                "weights_version": score_result.get("weights_version"),
                 "cycle_id": fields.get("cycle_id"),
             }
             if len(seen) >= 6:

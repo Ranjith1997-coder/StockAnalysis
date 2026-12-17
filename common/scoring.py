@@ -6,6 +6,7 @@ based on the strength and alignment of various analysis signals.
 """
 
 import common.constants as constants
+from lib import config_store
 from lib.logging_util import get_logger
 logger = get_logger("common")
 from enum import Enum
@@ -33,9 +34,11 @@ class ScoreResult:
     breakdown: Dict[str, float]
     dominant_sentiment: str
     confidence_pct: float
+    weights_version: int = 0
+    shadow: Optional[Dict] = None
 
 
-def get_analysis_weight(analysis_type: str) -> int:
+def get_analysis_weight(analysis_type: str, weights: Optional[Dict] = None) -> int:
     """
     Get the weight for a given analysis type.
 
@@ -48,19 +51,20 @@ def get_analysis_weight(analysis_type: str) -> int:
     Returns:
         Weight value for the analysis type
     """
-    if analysis_type in constants.ANALYSIS_WEIGHTS:
-        return constants.ANALYSIS_WEIGHTS[analysis_type]
+    table = weights if weights is not None else constants.ANALYSIS_WEIGHTS
+    if analysis_type in table:
+        return table[analysis_type]
     # Case-insensitive match. ANALYSIS_WEIGHTS contains mixed-case keys
     # ("Double_candle_stick_pattern", "52-week-high"), so compare upper-cased
     # forms on both sides instead of upper-casing only the query.
     normalised = analysis_type.upper()
-    for key, weight in constants.ANALYSIS_WEIGHTS.items():
+    for key, weight in table.items():
         if key.upper() == normalised:
             return weight
-    return constants.ANALYSIS_WEIGHTS.get("DEFAULT", 10)
+    return table.get("DEFAULT", 10)
 
 
-def calculate_alignment_bonus(analysis: Dict) -> Tuple[float, str]:
+def calculate_alignment_bonus(analysis: Dict, bonuses: Optional[Dict] = None) -> Tuple[float, str]:
     """
     Calculate bonus multiplier based on signal alignment.
     
@@ -72,8 +76,8 @@ def calculate_alignment_bonus(analysis: Dict) -> Tuple[float, str]:
     """
     bullish_count = len(analysis.get("BULLISH", {}))
     bearish_count = len(analysis.get("BEARISH", {}))
-    neutral_count = len(analysis.get("NEUTRAL", {}))
     
+    table = bonuses if bonuses is not None else constants.SIGNAL_ALIGNMENT_BONUS
     total_directional = bullish_count + bearish_count
     
     if total_directional == 0:
@@ -92,8 +96,8 @@ def calculate_alignment_bonus(analysis: Dict) -> Tuple[float, str]:
         )
         
         if has_technical and has_options:
-            return constants.SIGNAL_ALIGNMENT_BONUS["CONFIRMATION"], "CONFIRMATION_BULLISH"
-        return constants.SIGNAL_ALIGNMENT_BONUS["ALL_BULLISH"], "ALL_BULLISH"
+            return table["CONFIRMATION"], "CONFIRMATION_BULLISH"
+        return table["ALL_BULLISH"], "ALL_BULLISH"
     
     elif bearish_count > 0 and bullish_count == 0:
         has_technical = any(
@@ -106,13 +110,13 @@ def calculate_alignment_bonus(analysis: Dict) -> Tuple[float, str]:
         )
         
         if has_technical and has_options:
-            return constants.SIGNAL_ALIGNMENT_BONUS["CONFIRMATION"], "CONFIRMATION_BEARISH"
-        return constants.SIGNAL_ALIGNMENT_BONUS["ALL_BEARISH"], "ALL_BEARISH"
+            return table["CONFIRMATION"], "CONFIRMATION_BEARISH"
+        return table["ALL_BEARISH"], "ALL_BEARISH"
     
-    return constants.SIGNAL_ALIGNMENT_BONUS["MIXED"], "MIXED"
+    return table["MIXED"], "MIXED"
 
 
-def determine_priority(score: float) -> NotificationPriority:
+def determine_priority(score: float, priority_levels: Optional[Dict] = None) -> NotificationPriority:
     """
     Determine notification priority based on score.
     
@@ -122,33 +126,46 @@ def determine_priority(score: float) -> NotificationPriority:
     Returns:
         NotificationPriority enum value
     """
-    if score >= constants.NOTIFICATION_PRIORITY["CRITICAL"]:
+    levels = priority_levels if priority_levels is not None else constants.NOTIFICATION_PRIORITY
+    if score >= levels["CRITICAL"]:
         return NotificationPriority.CRITICAL
-    elif score >= constants.NOTIFICATION_PRIORITY["HIGH"]:
+    elif score >= levels["HIGH"]:
         return NotificationPriority.HIGH
-    elif score >= constants.NOTIFICATION_PRIORITY["MEDIUM"]:
+    elif score >= levels["MEDIUM"]:
         return NotificationPriority.MEDIUM
-    elif score >= constants.NOTIFICATION_PRIORITY["LOW"]:
+    elif score >= levels["LOW"]:
         return NotificationPriority.LOW
     return NotificationPriority.NONE
 
 
-def calculate_score(analysis: Dict) -> ScoreResult:
+def _effective_doc(doc: Optional[Dict] = None) -> Tuple[Dict, int]:
+    """Resolve the active weights document (or defaults) and its version."""
+    if doc is not None:
+        return doc, 0
+    record = config_store.get_active_doc("weights")
+    if isinstance(record, dict) and isinstance(record.get("doc"), dict):
+        return record["doc"], int(record.get("version") or 0)
+    return config_store.default_weights_doc(), 0
+
+
+def calculate_score(analysis: Dict, *, doc: Optional[Dict] = None,
+                    include_shadow: bool = True) -> ScoreResult:
     """
     Calculate the total score for a stock's analysis.
-    
-    Args:
-        analysis: Stock analysis dictionary with structure:
-                  {
-                      "BULLISH": {analysis_type: data, ...},
-                      "BEARISH": {analysis_type: data, ...},
-                      "NEUTRAL": {analysis_type: data, ...},
-                      "NoOfTrends": int
-                  }
-    
-    Returns:
-        ScoreResult with detailed breakdown
+
+    Uses the active weights/thresholds document from lib.config_store (code
+    defaults when absent). Pass ``doc`` to score against an explicit document
+    (used by preview/shadow); ``include_shadow`` evaluates the shadow document
+    alongside the active one when configured.
     """
+    active_doc, weights_version = _effective_doc(doc)
+    weights = {**constants.ANALYSIS_WEIGHTS, **(active_doc.get("weights") or {})}
+    thresholds = active_doc.get("thresholds") or {}
+    priority_levels = {**constants.NOTIFICATION_PRIORITY,
+                       **(thresholds.get("NOTIFICATION_PRIORITY") or {})}
+    bonuses = {**constants.SIGNAL_ALIGNMENT_BONUS,
+               **(thresholds.get("SIGNAL_ALIGNMENT_BONUS") or {})}
+
     breakdown = {}
     base_score = 0.0
     bullish_score = 0.0
@@ -160,7 +177,7 @@ def calculate_score(analysis: Dict) -> ScoreResult:
             continue
             
         for analysis_type, data in analysis[sentiment].items():
-            weight = get_analysis_weight(analysis_type)
+            weight = get_analysis_weight(analysis_type, weights=weights)
             
             # Handle list of multiple signals of same type
             if isinstance(data, list):
@@ -185,7 +202,7 @@ def calculate_score(analysis: Dict) -> ScoreResult:
             if analysis_type in constants.NEUTRAL_EXCLUDE_FROM_SCORE:
                 continue
             
-            weight = get_analysis_weight(analysis_type)
+            weight = get_analysis_weight(analysis_type, weights=weights)
             
             if isinstance(data, list):
                 count = len(data)
@@ -197,7 +214,7 @@ def calculate_score(analysis: Dict) -> ScoreResult:
             base_score += score
     
     # Calculate alignment bonus
-    alignment_multiplier, alignment_type = calculate_alignment_bonus(analysis)
+    alignment_multiplier, alignment_type = calculate_alignment_bonus(analysis, bonuses)
     alignment_bonus = base_score * (alignment_multiplier - 1)
     
     total_score = base_score * alignment_multiplier
@@ -213,11 +230,30 @@ def calculate_score(analysis: Dict) -> ScoreResult:
         dominant_sentiment = "NEUTRAL"
         confidence_pct = 50.0
     
-    priority = determine_priority(total_score)
+    priority = determine_priority(total_score, priority_levels)
     
     logger.debug("[calculate_score] total=%.2f base=%.2f bonus=%.2f priority=%s sentiment=%s alignment=%s",
                  total_score, base_score, alignment_bonus, priority.value, dominant_sentiment, alignment_type)
     
+    shadow_payload = None
+    if include_shadow and doc is None:
+        shadow_rec = config_store.get_shadow_doc("weights")
+        if isinstance(shadow_rec, dict) and isinstance(shadow_rec.get("doc"), dict):
+            try:
+                s_res = calculate_score(analysis, doc=shadow_rec["doc"], include_shadow=False)
+                shadow_payload = {
+                    "total_score": s_res.total_score, "base_score": s_res.base_score,
+                    "alignment_bonus": s_res.alignment_bonus,
+                    "priority": s_res.priority.name,
+                    "priority_value": s_res.priority.value,
+                    "signal_alignment": s_res.signal_alignment,
+                    "dominant_sentiment": s_res.dominant_sentiment,
+                    "confidence_pct": s_res.confidence_pct,
+                    "source_version": int(shadow_rec.get("source_version") or 0),
+                }
+            except Exception as exc:
+                logger.debug("[calculate_score] shadow evaluation failed: %s", exc)
+
     return ScoreResult(
         total_score=round(total_score, 2),
         base_score=round(base_score, 2),
@@ -226,7 +262,9 @@ def calculate_score(analysis: Dict) -> ScoreResult:
         signal_alignment=alignment_type,
         breakdown=breakdown,
         dominant_sentiment=dominant_sentiment,
-        confidence_pct=round(confidence_pct, 1)
+        confidence_pct=round(confidence_pct, 1),
+        weights_version=weights_version,
+        shadow=shadow_payload,
     )
 
 
@@ -278,8 +316,16 @@ def should_notify(
 
     score_result = calculate_score(analysis)
 
-    # Check minimum score threshold
-    threshold = min_score if min_score is not None else constants.MIN_NOTIFICATION_SCORE
+    # Check minimum score threshold (active config overrides the default)
+    if min_score is None:
+        record = config_store.get_active_doc("weights")
+        th = ((record or {}).get("doc") or {}).get("thresholds") or {}
+        try:
+            threshold = float(th.get("MIN_NOTIFICATION_SCORE", constants.MIN_NOTIFICATION_SCORE))
+        except (TypeError, ValueError):
+            threshold = float(constants.MIN_NOTIFICATION_SCORE)
+    else:
+        threshold = min_score
     if score_result.total_score < threshold:
         return False, score_result
     

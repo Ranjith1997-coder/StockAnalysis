@@ -1,6 +1,6 @@
 # Operator UI — complete design
 
-Status: **UI-1 complete (live): Overview, Positions (+history/actions), Market (ladder + spot/futures chart + IV smile + OI profile), Signals (score/priority/criteria), Decisions (expandable trace + filters), Alerts (inbox + selective Telegram), Research (shadow + lab), Risk (exposure view), Ops (timers/services/capture/archive/shadow/backup), Config, Audit, Logs. Pending: UI-2 config store + weights editor, Phase 2–5 panels** · 2026-12-17 · Scope: web UI for the StockAnalysis
+Status: **UI-1 complete (live): Overview, Positions (+history/actions), Market (ladder + spot/futures chart + IV smile + OI profile), Signals (score/priority/criteria), Decisions (expandable trace + filters), Alerts (inbox + selective Telegram), Research (shadow + lab), Risk (exposure view), Ops (timers/services/capture/archive/shadow/backup), Config, Audit, Logs. UI-2 config store + weights editor implemented (see docs/config-store.md). Pending: Phase 2–5 panels** · 2026-12-17 · Scope: web UI for the StockAnalysis
 index-options platform (NIFTY, BANKNIFTY, SENSEX), replacing part of the
 Telegram-only interface with a live dashboard and a governed configuration
 surface.

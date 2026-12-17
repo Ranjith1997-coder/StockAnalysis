@@ -631,8 +631,22 @@ def get_rejection_counts(redis, day: str) -> dict[str, int]:
     }
 
 
-def _new_trace(signal, pipeline: str = "paper_trading.handle_entry_signal") -> Trace:
-    trace = Trace(pipeline=pipeline)
+def _weights_version(redis) -> int | None:
+    try:
+        raw = redis.get("config:weights:active")
+        if not isinstance(raw, str) or not raw:
+            return None
+        record = json.loads(raw)
+        version = int(record.get("version") or 0)
+        return version or None
+    except Exception as exc:
+        logger.debug("[paper-trading] weights version read failed: %s", exc)
+        return None
+
+
+def _new_trace(signal, redis=None, pipeline: str = "paper_trading.handle_entry_signal") -> Trace:
+    weights_version = _weights_version(redis) if redis is not None else None
+    trace = Trace(pipeline=pipeline, config_versions={"weights": weights_version, "paper": None})
     sc = signal.signal_context or {}
     criteria = sc.get("criteria")
     trace.context["signal"] = {
@@ -693,7 +707,7 @@ def _attach_market_context(trace, redis, signal) -> None:
 
 
 def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None:
-    trace = _new_trace(signal)
+    trace = _new_trace(signal, redis)
     _attach_market_context(trace, redis, signal)
     spot_now = _decision_spot(redis, signal.symbol)
 

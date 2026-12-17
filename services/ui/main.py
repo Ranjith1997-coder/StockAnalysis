@@ -12,6 +12,8 @@ import hmac
 import json
 import os
 from datetime import datetime
+
+from lib import config_store
 from zoneinfo import ZoneInfo
 import sys
 import threading
@@ -36,6 +38,7 @@ from services.ui.auth import (
     verify_password,
     verify_session_token,
 )
+from services.ui.weights_preview import preview_draft
 from services.ui.config_service import (
     ActionValidationError,
     ConfigValidationError,
@@ -116,6 +119,35 @@ class AckBody(BaseModel):
 
 class AlertPreferencesBody(BaseModel):
     updates: dict[str, str | int]
+
+
+class DraftCreateBody(BaseModel):
+    reason: str = ""
+
+
+class DraftUpdateBody(BaseModel):
+    doc: dict
+    reason: str | None = None
+
+
+class PreviewBody(BaseModel):
+    sessions: int = 3
+    max_samples: int = 2000
+
+
+class ActivateBody(BaseModel):
+    reason: str = ""
+    confirm: str = ""
+
+
+class RollbackBody(BaseModel):
+    version: int
+    reason: str = ""
+    confirm: str = ""
+
+
+class ShadowBody(BaseModel):
+    draft_id: str
 
 
 def _redis(request: Request):
@@ -280,6 +312,232 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
     async def rejections(request: Request, date: str | None = None,
                          session: Session = Depends(current_session)):
         return await _read(get_rejections, _redis(request), date_str=date)
+
+    # ── weights config store (UI-2) ─────────────────────────────────────
+
+    def _weights_confirm_required() -> str:
+        try:
+            from services.ui.read_models import session_state
+            phase = session_state().get("phase", "")
+        except Exception as exc:
+            logger.debug("[ui] weights phase check failed: %s", exc)
+            phase = ""
+        return "ACTIVATE NOW" if phase == "open" else "ACTIVATE"
+
+    @app.get("/api/v1/config/weights")
+    async def weights_state(request: Request, session: Session = Depends(current_session)):
+        redis = _redis(request)
+
+        def _build():
+            active = config_store._direct_record(redis, "weights")
+            shadow = None
+            raw_shadow = redis.get("config:weights:shadow")
+            if isinstance(raw_shadow, str) and raw_shadow:
+                try:
+                    rec = json.loads(raw_shadow)
+                    shadow = {"source_version": rec.get("source_version"),
+                              "created_at": rec.get("created_at"),
+                              "created_by": rec.get("created_by"),
+                              "source_draft": rec.get("source_draft"),
+                              "doc": rec.get("doc")}
+                except ValueError as exc:
+                    logger.debug("[ui] bad shadow doc: %s", exc)
+            return {
+                "schema_version": 1, "domain": "weights",
+                "active": active, "defaults": config_store.default_weights_doc(),
+                "drafts": config_store.list_drafts(redis),
+                "shadow": shadow,
+                "versions": config_store.list_versions(redis),
+                "acks": config_store.get_acks(redis),
+                "schema": {"reserved_zero": list(config_store.RESERVED_ZERO_WEIGHTS),
+                           "groups": config_store.weights_groups(),
+                           "threshold_keys": list(config_store.THRESHOLD_KEYS)},
+            }
+
+        try:
+            return await run_in_threadpool(_build)
+        except Exception as exc:
+            logger.warning("[ui] weights state failed: %s", exc)
+            raise HTTPException(503, "config store unavailable") from exc
+
+    @app.post("/api/v1/config/weights/drafts")
+    async def weights_create_draft(body: DraftCreateBody, request: Request,
+                                   session: Session = Depends(require_write)):
+        try:
+            draft = await run_in_threadpool(config_store.create_draft, _redis(request),
+                                            user=session.subject, reason=body.reason)
+        except Exception as exc:
+            logger.warning("[ui] draft create failed: %s", exc)
+            raise HTTPException(503, "config store unavailable") from exc
+        request.app.state.audit.record({
+            "user": session.subject, "ip": _client_ip(request),
+            "action": "weights_draft_create", "entity": f"weights.draft.{draft['draft_id']}",
+            "before": None, "after": f"base v{draft['base_version']}",
+            "reason": body.reason or "", "result": "ok",
+        })
+        return draft
+
+    @app.get("/api/v1/config/weights/drafts/{draft_id}")
+    async def weights_get_draft(draft_id: str, request: Request,
+                                session: Session = Depends(current_session)):
+        try:
+            return await run_in_threadpool(config_store.get_draft, _redis(request), draft_id)
+        except config_store.ConfigError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.put("/api/v1/config/weights/drafts/{draft_id}")
+    async def weights_update_draft(draft_id: str, body: DraftUpdateBody, request: Request,
+                                   session: Session = Depends(require_write)):
+        try:
+            draft = await run_in_threadpool(config_store.update_draft, _redis(request),
+                                            draft_id, body.doc, reason=body.reason)
+        except config_store.ConfigError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            logger.warning("[ui] draft update failed: %s", exc)
+            raise HTTPException(503, "config store unavailable") from exc
+        request.app.state.audit.record({
+            "user": session.subject, "ip": _client_ip(request),
+            "action": "weights_draft_update", "entity": f"weights.draft.{draft_id}",
+            "before": None, "after": "updated", "reason": body.reason or "", "result": "ok",
+        })
+        return draft
+
+    @app.delete("/api/v1/config/weights/drafts/{draft_id}")
+    async def weights_delete_draft(draft_id: str, request: Request,
+                                   session: Session = Depends(require_write)):
+        try:
+            await run_in_threadpool(config_store.discard_draft, _redis(request), draft_id)
+        except config_store.ConfigError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        request.app.state.audit.record({
+            "user": session.subject, "ip": _client_ip(request),
+            "action": "weights_draft_discard", "entity": f"weights.draft.{draft_id}",
+            "before": "draft", "after": "discarded", "reason": "ui", "result": "ok",
+        })
+        return {"ok": True, "draft_id": draft_id}
+
+    @app.post("/api/v1/config/weights/drafts/{draft_id}/preview")
+    async def weights_preview(draft_id: str, body: PreviewBody, request: Request,
+                              session: Session = Depends(require_write)):
+        redis = _redis(request)
+        settings = _settings(request)
+        try:
+            draft = await run_in_threadpool(config_store.get_draft, redis, draft_id)
+            active = await run_in_threadpool(config_store._direct_record, redis, "weights")
+            report = await run_in_threadpool(
+                preview_draft, settings, draft["doc"], sessions=body.sessions,
+                max_samples=body.max_samples,
+                active_doc=(active or {}).get("doc"),
+                active_version=int((active or {}).get("version") or 0),
+            )
+        except config_store.ConfigError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except Exception as exc:
+            logger.warning("[ui] weights preview failed: %s", exc)
+            raise HTTPException(503, "weights preview unavailable") from exc
+        return report
+
+    @app.post("/api/v1/config/weights/drafts/{draft_id}/activate")
+    async def weights_activate(draft_id: str, body: ActivateBody, request: Request,
+                               session: Session = Depends(require_write)):
+        required = _weights_confirm_required()
+        if str(body.confirm or "").strip().upper() != required:
+            raise HTTPException(422, f"type '{required}' to confirm activation")
+        reason = str(body.reason or "").strip()
+        if not reason:
+            raise HTTPException(422, "a reason is required to activate a configuration")
+        redis = _redis(request)
+        settings = _settings(request)
+        try:
+            before = await run_in_threadpool(config_store._direct_record, redis, "weights")
+            record = await run_in_threadpool(config_store.activate_draft, redis, draft_id,
+                                             user=session.subject, reason=reason,
+                                             app_dir=settings.app_dir)
+        except config_store.ConfigError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            logger.warning("[ui] weights activate failed: %s", exc)
+            raise HTTPException(503, "config store unavailable") from exc
+        diff = config_store.diff_docs((before or {}).get("doc") or config_store.default_weights_doc(),
+                                      record["doc"])
+        request.app.state.audit.record({
+            "user": session.subject, "ip": _client_ip(request),
+            "action": "weights_activate", "entity": "weights",
+            "before": f"v{(before or {}).get('version', 0)}", "after": f"v{record['version']}",
+            "reason": reason, "result": "ok",
+        })
+        return {"active": record, "changed": diff}
+
+    @app.post("/api/v1/config/weights/rollback")
+    async def weights_rollback(body: RollbackBody, request: Request,
+                               session: Session = Depends(require_write)):
+        required = _weights_confirm_required()
+        if str(body.confirm or "").strip().upper() != required:
+            raise HTTPException(422, f"type '{required}' to confirm rollback")
+        reason = str(body.reason or "").strip()
+        if not reason:
+            raise HTTPException(422, "a reason is required to roll back")
+        redis = _redis(request)
+        settings = _settings(request)
+        try:
+            before = await run_in_threadpool(config_store._direct_record, redis, "weights")
+            record = await run_in_threadpool(config_store.rollback, redis, body.version,
+                                             user=session.subject, reason=reason,
+                                             app_dir=settings.app_dir)
+        except config_store.ConfigError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            logger.warning("[ui] weights rollback failed: %s", exc)
+            raise HTTPException(503, "config store unavailable") from exc
+        request.app.state.audit.record({
+            "user": session.subject, "ip": _client_ip(request),
+            "action": "weights_rollback", "entity": "weights",
+            "before": f"v{(before or {}).get('version', 0)}",
+            "after": f"v{record['version']} (from v{body.version})",
+            "reason": reason, "result": "ok",
+        })
+        return {"active": record}
+
+    @app.post("/api/v1/config/weights/shadow")
+    async def weights_set_shadow(body: ShadowBody, request: Request,
+                                 session: Session = Depends(require_write)):
+        try:
+            record = await run_in_threadpool(config_store.set_shadow, _redis(request),
+                                             draft_id=body.draft_id, user=session.subject)
+        except config_store.ConfigError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            logger.warning("[ui] shadow set failed: %s", exc)
+            raise HTTPException(503, "config store unavailable") from exc
+        request.app.state.audit.record({
+            "user": session.subject, "ip": _client_ip(request),
+            "action": "weights_shadow", "entity": "weights.shadow",
+            "before": None, "after": f"draft {body.draft_id}",
+            "reason": "shadow evaluation", "result": "ok",
+        })
+        return {"shadow": {"source_version": record.get("source_version"),
+                           "created_at": record.get("created_at"),
+                           "created_by": record.get("created_by"),
+                           "source_draft": record.get("source_draft")}}
+
+    @app.delete("/api/v1/config/weights/shadow")
+    async def weights_clear_shadow(request: Request, session: Session = Depends(require_write)):
+        await run_in_threadpool(config_store.clear_shadow, _redis(request))
+        request.app.state.audit.record({
+            "user": session.subject, "ip": _client_ip(request),
+            "action": "weights_shadow_clear", "entity": "weights.shadow",
+            "before": "active", "after": "cleared", "reason": "ui", "result": "ok",
+        })
+        return {"ok": True}
+
+    @app.get("/api/v1/config/weights/versions/{version}")
+    async def weights_get_version(version: int, request: Request,
+                                  session: Session = Depends(current_session)):
+        record = await run_in_threadpool(config_store.get_version, _redis(request), version)
+        if record is None:
+            raise HTTPException(404, "version not found")
+        return record
 
     @app.get("/api/v1/market/{symbol}/snapshot")
     async def market_snapshot(symbol: str, request: Request,
