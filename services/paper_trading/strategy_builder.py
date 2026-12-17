@@ -347,7 +347,8 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
                     risk_scale: float = 1.0, now: Optional[datetime] = None,
                     min_pop: Optional[float] = None,
                     rejection_reason: Optional[list[str]] = None,
-                    details: Optional[dict] = None) -> Optional[PaperPosition]:
+                    details: Optional[dict] = None,
+                    trace=None) -> Optional[PaperPosition]:
     """Run the full strike-selection -> SPAN -> sizing pipeline for one signal.
 
     Returns None (with a logged reason) if the signal can't produce a valid,
@@ -355,9 +356,24 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
     filters already passed. ``rejection_reason`` (a one-element list) receives a
     machine-readable code so callers can attribute every blocked signal.
     """
-    def _reject(code: str):
+    reject_stage = {
+        "no_expiry": "structure", "no_chain_expiry": "structure",
+        "no_live_chain_for_expiry": "structure", "expiry_cutoff": "structure",
+        "pop_gate_no_dte": "structure", "no_strikes": "structure",
+        "no_lot_size": "structure", "span_unavailable": "structure",
+        "illiquid_strike": "quotes", "no_quote": "quotes", "stale_quote": "quotes",
+        "wide_spread": "quotes", "no_price": "quotes", "no_greeks": "quotes",
+        "unhedged_structure": "sizing", "credit_exceeds_width": "sizing",
+        "risk_unit_exceeded": "sizing", "insufficient_capital": "sizing",
+        "insufficient_depth": "sizing",
+    }
+
+    def _reject(code: str, **ctx):
         if rejection_reason is not None:
             rejection_reason.append(code)
+        if trace is not None:
+            stage = reject_stage.get(code, "structure")
+            trace.fail(stage, code, code, **ctx)
         return None
 
     symbol = signal.symbol
@@ -366,22 +382,29 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
     expiry = resolve_expiry(signal, mode, redis, now.date())
     if not expiry:
         logger.warning(f"[strategy_builder] No expiry available for {symbol}")
-        return _reject("no_expiry")
+        return _reject("no_expiry", label="Expiry",
+                       summary=f"No expiry resolved for {symbol} ({mode})")
 
     from services.common.redis_keys import chain_expiry as read_chain_expiry
     live_expiry = read_chain_expiry(redis, symbol)
     if not live_expiry:
         logger.warning(f"[strategy_builder] {symbol}: no expiry on options_agg")
-        return _reject("no_chain_expiry")
+        return _reject("no_chain_expiry", label="Chain expiry",
+                       summary=f"Live options_agg has no expiry for {symbol}")
     if live_expiry[:10] != expiry[:10]:
         logger.info(f"[strategy_builder] {symbol} | SOURCE expiry={expiry} but live "
                     f"chain is {live_expiry} — refusing to price from another contract")
-        return _reject("no_live_chain_for_expiry")
+        return _reject("no_live_chain_for_expiry", label="Expiry vs live chain",
+                       observed={"signal_expiry": expiry, "chain_expiry": live_expiry},
+                       summary=f"Signal expiry {expiry} ≠ live chain {live_expiry}")
 
     if expiry == now.date().isoformat() and now.time() >= EXPIRY_DAY_ENTRY_CUTOFF:
         logger.debug(f"[strategy_builder] {symbol} | SOURCE expiry={expiry} — expiry day after "
                      f"{EXPIRY_DAY_ENTRY_CUTOFF:%H:%M}, no new entries")
-        return _reject("expiry_cutoff")
+        return _reject("expiry_cutoff", label="Expiry-day cutoff",
+                       observed=now.strftime("%H:%M"),
+                       threshold=EXPIRY_DAY_ENTRY_CUTOFF.strftime("%H:%M"),
+                       summary=f"Expiry-day cutoff {EXPIRY_DAY_ENTRY_CUTOFF:%H:%M} passed (now {now:%H:%M})")
 
     strike_gap = fetch_strike_gap(symbol, redis, expiry)
     atm_strike = fetch_atm_strike(symbol, redis)
@@ -391,6 +414,13 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         details["expiry"] = expiry
 
     gate_pop = _min_pop_from_env() if min_pop is None else max(0.0, min_pop)
+    if trace is not None:
+        trace.check("structure", "expiry", "pass", label="Expiry", observed=expiry)
+        trace.check("structure", "chain_expiry", "pass", label="Chain expiry", observed=live_expiry)
+        if gate_pop <= 0:
+            trace.skip("structure", "pop_gate", label="POP gate", note="disabled (min_pop=0)")
+        trace.info("structure", "walls", label="OI walls",
+                   observed={"put": signal.put_wall_strike, "call": signal.call_wall_strike})
     if (gate_pop > 0 and signal.strategy in ("IRON_CONDOR", "STRANGLE")
             and signal.put_wall_strike is not None
             and signal.call_wall_strike is not None
@@ -406,7 +436,9 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         if iv > 0:
             if dte_business <= 0:
                 logger.warning(f"[strategy_builder] {symbol} | POP gate needs dte_business")
-                return _reject("pop_gate_no_dte")
+                return _reject("pop_gate_no_dte", label="POP gate dte",
+                               observed=dte_business, threshold="> 0",
+                               summary=f"POP gate needs dte_business (got {dte_business:g})")
             widened_put, widened_call = widen_short_strikes(
                 float(signal.put_wall_strike), float(signal.call_wall_strike),
                 float(atm_strike), float(strike_gap), iv,
@@ -425,7 +457,18 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
     planned_legs = select_strikes(signal, strike_gap, atm_strike)
     if not planned_legs:
         logger.warning(f"[strategy_builder] No strikes selected for {symbol}/{signal.strategy}")
-        return _reject("no_strikes")
+        return _reject("no_strikes", label="Strike selection",
+                       observed={"strategy": signal.strategy, "strike_gap": strike_gap,
+                                 "atm_strike": atm_strike},
+                       summary=f"No strikes selected for {symbol}/{signal.strategy}")
+
+    if trace is not None:
+        trace.check("structure", "legs", "info", label="Structure legs",
+                    observed=[{"strike": leg.strike, "type": leg.option_type, "side": leg.side}
+                              for leg in planned_legs])
+        if gate_pop > 0:
+            trace.check("structure", "pop_gate", "pass", label="POP gate",
+                        observed=f"{gate_pop:.0%}")
 
     from lib.fno.quotes import LegQuote
 
@@ -433,40 +476,82 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
     now_ts = time.time()
     filled_legs: list[FilledLeg] = []
     leg_quotes: list[LegQuote] = []
+    quotes_ctx: list[dict] = []
     for planned in planned_legs:
         tick = fetch_tick(symbol, planned.strike, planned.option_type, redis, expiry)
         if tick is None:
             logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — illiquid strike "
                         f"{planned.strike}{planned.option_type}")
-            return _reject("illiquid_strike")
+            return _reject("illiquid_strike", label=f"{planned.strike:g}{planned.option_type}",
+                           observed={"strike": planned.strike, "option_type": planned.option_type},
+                           summary=f"No tick for {planned.strike:g}{planned.option_type}")
         quote = LegQuote.from_tick(tick)
         if strict_quotes:
             if not quote.two_sided:
-                return _reject("no_quote")
+                return _reject("no_quote", label=f"{planned.strike:g}{planned.option_type} ({planned.side})",
+                               observed={"bid": quote.bid, "ask": quote.ask},
+                               summary=f"{planned.strike:g}{planned.option_type} not two-sided (bid {quote.bid:g}, ask {quote.ask:g})")
             age = quote.age_s(now_ts)
             if age is None or age > 10.0:
-                return _reject("stale_quote")
+                return _reject("stale_quote", label=f"{planned.strike:g}{planned.option_type} ({planned.side})",
+                               observed={"age_s": round(age, 1) if age is not None else None},
+                               threshold={"age_s": 10},
+                               summary=(f"{planned.strike:g}{planned.option_type} quote {age:.1f}s old (limit 10s)"
+                                        if age is not None else
+                                        f"{planned.strike:g}{planned.option_type} quote age unknown (missing recv_ts, limit 10s)"))
             if not quote.entry_spread_ok:
-                return _reject("wide_spread")
+                from lib.fno.quotes import ENTRY_MAX_SPREAD_FRAC, ENTRY_MIN_SPREAD_TICKS, max_spread_ticks
+                limit_ticks = max_spread_ticks(quote.mid or 0.0, quote.tick_size,
+                                               ENTRY_MAX_SPREAD_FRAC, ENTRY_MIN_SPREAD_TICKS)
+                return _reject("wide_spread", label=f"{planned.strike:g}{planned.option_type} ({planned.side})",
+                               observed={"spread_ticks": round(quote.spread_ticks or 0, 1),
+                                         "mid": quote.mid},
+                               threshold={"spread_ticks": round(limit_ticks, 1)},
+                               summary=f"{planned.strike:g}{planned.option_type} spread {quote.spread_ticks or 0:.0f} ticks > allowed {limit_ticks:.0f}")
             fill = quote.touch(planned.side)
         else:
             fill = get_fill_price(tick, planned.side)
         if fill is None:
             logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — no price at "
                         f"{planned.strike}{planned.option_type}")
-            return _reject("no_price")
+            return _reject("no_price", label=f"{planned.strike:g}{planned.option_type}",
+                           observed={"strike": planned.strike, "side": planned.side},
+                           summary=f"{planned.strike:g}{planned.option_type} has no executable price")
         if planned.side == "SELL" and not has_valid_greeks(tick):
             logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — no greeks (iv) at "
                         f"{planned.strike}{planned.option_type}")
-            return _reject("no_greeks")
+            return _reject("no_greeks", label=f"{planned.strike:g}{planned.option_type}",
+                           observed={"strike": planned.strike, "iv": tick.get("iv")},
+                           summary=f"{planned.strike:g}{planned.option_type} missing IV/greeks")
         leg_quotes.append(quote)
         filled_legs.append(FilledLeg(planned.strike, planned.option_type, planned.side, fill))
+        if trace is not None:
+            q_age = quote.age_s(now_ts)
+            obs = {"bid": quote.bid, "ask": quote.ask, "mid": quote.mid,
+                   "spread_ticks": round(quote.spread_ticks, 1) if quote.spread_ticks is not None else None,
+                   "age_s": round(q_age, 1) if q_age is not None else None,
+                   "bid_qty1": quote.bid_qty, "ask_qty1": quote.ask_qty}
+            trace.check("quotes", f"{planned.strike:g}_{planned.option_type}", "pass",
+                        label=f"{planned.strike:g}{planned.option_type} ({planned.side})",
+                        observed=obs,
+                        threshold={"age_s": 10, "max_spread_frac": 0.025} if strict_quotes else None)
+            quotes_ctx.append({**obs, "strike": planned.strike,
+                               "option_type": planned.option_type, "side": planned.side,
+                               "ltp": tick.get("ltp"), "iv": tick.get("iv"),
+                               "delta": tick.get("delta"), "gamma": tick.get("gamma"),
+                               "fill": fill})
+    if trace is not None:
+        trace.context["quotes"] = quotes_ctx
 
     lot_size = span_calculator.get_lot_size(symbol, expiry)
     if not lot_size:
         logger.warning(f"[strategy_builder] No lot size available for {symbol}/{expiry}")
-        return _reject("no_lot_size")
+        return _reject("no_lot_size", label="Lot size",
+                       observed={"symbol": symbol, "expiry": expiry},
+                       summary=f"Lot size unavailable for {symbol} {expiry}")
 
+    if trace is not None:
+        trace.check("structure", "lot_size", "pass", label="Lot size", observed=lot_size)
     scrip = span_calculator.get_scrip(symbol, expiry) or ""
 
     span_legs = [
@@ -479,19 +564,28 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         details["margin_per_lot"] = margin_per_lot
     if margin_per_lot is None:
         logger.warning(f"[strategy_builder] SPAN margin unavailable for {symbol}/{signal.strategy} — skipping")
-        return _reject("span_unavailable")
+        return _reject("span_unavailable", label="SPAN margin",
+                       observed={"symbol": symbol, "expiry": expiry},
+                       summary="SPAN margin unavailable")
 
     risk_mode = os.environ.get("PAPER_RISK_MODE", "r").strip().lower()
     risk_unit = 0.0
     ml_per_lot = 0.0
     risk_flag = ""
+    lots_risk = None
+    over_max = 1.25
+    credit_per_unit = round(sum(
+        (leg.fill_price if leg.side == "SELL" else -leg.fill_price) for leg in filled_legs
+    ), 4)
     if risk_mode == "margin":
         risk_pct = RISK_PCT.get(signal.strategy, 0.05) * risk_scale
         lots = compute_lots(account.capital, margin_per_lot, risk_pct)
     else:
         ml = compute_max_loss_per_lot(filled_legs, lot_size)
         if ml is None:
-            return _reject("unhedged_structure")
+            return _reject("unhedged_structure", label="Structure hedge",
+                           observed={"legs": len(filled_legs)},
+                           summary="Short side without hedge — unbounded risk")
         try:
             risk_unit_pct = float(os.environ.get("PAPER_RISK_UNIT_PCT", "0.01"))
             over_max = float(os.environ.get("PAPER_OVER_RISK_UNIT_MAX", "1.25"))
@@ -499,18 +593,26 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
             risk_unit_pct, over_max = 0.01, 1.25
         lots, risk_unit, risk_flag = compute_lots_by_risk(
             account.capital, ml, risk_unit_pct, over_max)
+        lots_risk = lots
         if risk_flag == "credit_exceeds_width":
-            return _reject("credit_exceeds_width")
+            return _reject("credit_exceeds_width", label="Credit vs width",
+                           observed={"credit_per_unit": credit_per_unit},
+                           summary=f"Credit {credit_per_unit:g} ≥ structural width — non-executable quotes")
         if lots == 0:
             if details is not None:
                 details["max_loss_per_lot"] = ml
                 details["risk_unit"] = risk_unit
-            return _reject("risk_unit_exceeded")
+            return _reject("risk_unit_exceeded", label="Sizing (R)",
+                           observed={"max_loss_per_lot": round(ml, 2),
+                                     "risk_unit": round(risk_unit, 2)},
+                           threshold={"over_max": over_max},
+                           summary=f"Max loss/lot ₹{ml:,.0f} > {over_max:g} × R ₹{risk_unit:,.0f} → 0 lots")
         ml_per_lot = ml
     # Never size past the portfolio margin cap (signal_router filter only
     # checks margin already used, not this trade's).
     headroom = MAX_PORTFOLIO_MARGIN_PCT * account.capital - account.margin_used
-    lots = min(lots, max(int(headroom / margin_per_lot), 0))
+    lots_margin = max(int(headroom / margin_per_lot), 0)
+    lots = min(lots, lots_margin)
     r_multiple = (ml_per_lot * lots / risk_unit) if risk_unit else 0.0
     if details is not None:
         details["lots"] = lots
@@ -518,14 +620,51 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         details["risk_unit"] = risk_unit
         details["r_multiple"] = r_multiple
         details["risk_flag"] = risk_flag
+    width_est = round(ml_per_lot / lot_size + credit_per_unit, 2) if ml_per_lot and lot_size else None
+    if trace is not None:
+        trace.context["sizing"] = {
+            "risk_mode": risk_mode, "credit_per_unit": credit_per_unit,
+            "width": width_est, "max_loss_per_lot": round(ml_per_lot, 2),
+            "risk_unit": round(risk_unit, 2), "lots_risk": lots_risk,
+            "lots_margin": lots_margin, "lots": lots,
+            "r_multiple": round(r_multiple, 4), "risk_flag": risk_flag or None,
+            "margin_per_lot": round(margin_per_lot, 2), "headroom": round(headroom, 2),
+        }
     if lots == 0:
         logger.info(f"[strategy_builder] Skipping {symbol} {signal.strategy} — "
                     f"insufficient capital/margin headroom (₹{margin_per_lot:.0f}/lot)")
-        return _reject("insufficient_capital")
+        return _reject("insufficient_capital", label="Capital / margin headroom",
+                       observed={"margin_per_lot": round(margin_per_lot, 2),
+                                 "headroom": round(headroom, 2)},
+                       summary=f"Margin/lot ₹{margin_per_lot:,.0f} vs headroom ₹{max(headroom, 0):,.0f} → 0 lots")
 
     qty = lot_size * lots
     if strict_quotes and any(min(q.bid_qty, q.ask_qty) < qty for q in leg_quotes):
-        return _reject("insufficient_depth")
+        thin = next((q for q in leg_quotes if min(q.bid_qty, q.ask_qty) < qty), None)
+        thin_idx = leg_quotes.index(thin) if thin is not None else 0
+        thin_planned = planned_legs[thin_idx] if thin_idx < len(planned_legs) else None
+        top = min(thin.bid_qty, thin.ask_qty) if thin is not None else None
+        return _reject("insufficient_depth", label="Top-of-book depth",
+                       observed={"order_qty": qty, "top_size": top},
+                       threshold={"min_qty": qty},
+                       summary=(f"Top size {top} < order qty {qty} at "
+                                f"{thin_planned.strike:g}{thin_planned.option_type}"
+                                if thin_planned is not None else
+                                f"Top size below order qty {qty}"))
+    if trace is not None:
+        min_depth = min((min(q.bid_qty, q.ask_qty) for q in leg_quotes), default=None)
+        trace.context["sizing"]["order_qty"] = qty
+        trace.context["sizing"]["min_depth"] = min_depth
+        trace.check("sizing", "r_math", "pass", label="Sizing (R)",
+                    observed={"lots": lots, "r_multiple": round(r_multiple, 3),
+                              "risk_flag": risk_flag or None},
+                    threshold={"risk_unit": round(risk_unit, 2),
+                               "max_loss_per_lot": round(ml_per_lot, 2)},
+                    note=(f"lots = floor(R / max_loss_per_lot) = floor({risk_unit:g} / {ml_per_lot:g})"
+                          if risk_unit and ml_per_lot else None))
+        trace.check("sizing", "depth", "pass", label="Top-of-book depth",
+                    observed={"order_qty": qty, "min_top_size": min_depth},
+                    threshold={"min_qty": qty})
     exchange_pct = exchange_charges_pct_for(symbol)
     entry_costs = compute_entry_costs(filled_legs, qty, exchange_charges_pct=exchange_pct)
     entry_credit = compute_entry_credit(filled_legs, qty, entry_costs)
@@ -572,6 +711,25 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
             "width (max_loss ₹%.0f) — quotes are not executable",
             symbol, signal.strategy, entry_credit, max_loss,
         )
-        return _reject("credit_exceeds_width")
+        return _reject("credit_exceeds_width", label="Credit vs structural width",
+                       observed={"entry_credit": round(entry_credit, 2),
+                                 "max_loss": round(max_loss, 2)},
+                       summary=f"Entry credit ₹{entry_credit:,.0f} exceeds structural width (max loss ₹{max_loss:,.0f})")
 
+    if trace is not None:
+        trace.context["execution"] = {
+            "fills": [{"strike": leg.strike, "option_type": leg.option_type,
+                       "side": leg.side, "fill": leg.fill_price} for leg in filled_legs],
+            "entry_credit": round(entry_credit, 2),
+            "entry_costs": round(entry_costs, 2),
+            "margin_blocked": round(position.margin_blocked, 2),
+            "position_id": position.position_id,
+        }
+        trace.check("execution", "fills", "pass", label="Fills & costs",
+                    observed={"entry_credit": round(entry_credit, 2),
+                              "entry_costs": round(entry_costs, 2),
+                              "margin_blocked": round(position.margin_blocked, 2)})
+        trace.check("execution", "credit_vs_width", "pass",
+                    label="Credit vs structural width",
+                    observed={"max_loss": max_loss})
     return position

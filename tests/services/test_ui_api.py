@@ -159,3 +159,23 @@ def test_static_bundle_is_served(tmp_path):
     match = re.search(r'src="(/assets/[^"]+\.js)"', index.text)
     assert match is not None
     assert client.get(match.group(1)).status_code == 200
+
+
+def test_decision_detail_endpoint(tmp_path):
+    import json
+    import pandas as pd
+    client, _, settings = _make(tmp_path)
+    folder = settings.data_dir / "paper_decisions" / "2026-12-16"
+    folder.mkdir(parents=True)
+    detail = {"trace_version": 1, "decision_id": "d1", "outcome": "entry",
+              "summary": "Entered IRON_CONDOR", "stages": []}
+    pd.DataFrame([{"ts": "2026-12-16T10:00:00", "symbol": "NIFTY",
+                   "strategy": "IRON_CONDOR", "action": "entry", "reason": "",
+                   "decision_id": "d1", "detail_json": json.dumps(detail)}]).to_parquet(
+        folder / "decisions.parquet", index=False)
+    _login(client)
+    resp = client.get("/api/v1/decisions/2026-12-16/d1")
+    assert resp.status_code == 200
+    assert resp.json()["detail"]["summary"] == "Entered IRON_CONDOR"
+    assert client.get("/api/v1/decisions/2026-12-16/missing").status_code == 404
+    assert client.get("/api/v1/decisions/bad-date/d1").status_code == 422

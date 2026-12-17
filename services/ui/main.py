@@ -41,6 +41,7 @@ from services.ui.config_service import (
 )
 from services.ui.read_models import (
     build_snapshot,
+    get_decision_detail,
     get_decisions,
     get_logs,
     get_ops_state,
@@ -218,6 +219,14 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
         return await _read(get_decisions, _settings(request), date_str=date,
                            limit=limit, action=action, reason=reason,
                            symbol=symbol, strategy=strategy)
+
+    @app.get("/api/v1/decisions/{date}/{decision_id}")
+    async def decision_detail(date: str, decision_id: str, request: Request,
+                              session: Session = Depends(current_session)):
+        data = await _read(get_decision_detail, _settings(request), date, decision_id)
+        if data is None:
+            raise HTTPException(404, "decision not found")
+        return data
 
     @app.get("/api/v1/rejections")
     async def rejections(request: Request, date: str | None = None,

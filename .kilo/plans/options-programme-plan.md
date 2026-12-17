@@ -203,6 +203,18 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-17 — **Decision detail (DD-1 + DD-2) implemented** (`docs/decision-detail-design.md`):
+  `services/paper_trading/trace.py` (stages/checks/observed-vs-threshold);
+  `paper_decisions` gains `decision_id`, `detail_json`, `config_versions`;
+  `EntrySignal` carries setup `criteria` (conditions_met/detail/triggers) from
+  the analyser; gate/filters/PINN/builder record per-check trace with values
+  (quote age/spread/depth, sizing R math, fills/costs, structure/expiry);
+  entries and every rejection store a trace; UI `GET /api/v1/decisions/{date}/{id}`
+  and Decisions table rows expand inline into the 8-stage criteria pipeline +
+  context cards (signal, market, leg quotes, sizing math, PINN, execution),
+  legacy rows show a pre-trace fallback. Backend: 7 new trace tests + API/read
+  model tests; React bundle rebuilt (`services/ui/static`). Deploy (paper-trading
+  + ui restart) after 15:30 IST.
 - 2026-12-17 — UI-0 deployed on the server: `stockanalysis-ui` linked/enabled,
   bound to the Tailscale IP `100.92.21.31:8787` (no public exposure), login
   verified with live data (3 indices DQ OK; 3 open positions; rejections incl.

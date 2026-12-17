@@ -8,6 +8,7 @@ docs/PAPER_TRADING_DESIGN.md section 9 for the full spec.
 from __future__ import annotations
 
 import gc
+import json
 import os
 import queue
 import signal
@@ -41,6 +42,7 @@ from services.paper_trading.models import (
     parse_config_value,
     positions_closed_key,
 )
+from services.paper_trading.trace import Trace
 from services.paper_trading.signal_router import (
     MAX_POSITIONS,
     check_entry_filters,
@@ -49,6 +51,7 @@ from services.paper_trading.signal_router import (
     parse_confluence_message,
     parse_pinn_signal,
     portfolio_margin_exceeded,
+    MAX_PORTFOLIO_MARGIN_PCT,
 )
 from services.paper_trading.span_calculator import (
     SpanCalculator,
@@ -482,25 +485,64 @@ def _sensibull_age_seconds(redis, symbol: str, now: "datetime") -> float | None:
     return (now - stamp).total_seconds()
 
 
-def check_entry_gate(redis, symbol: str, now: "datetime | None" = None) -> str:
+def check_entry_gate(redis, symbol: str, now: "datetime | None" = None,
+                     trace=None) -> str:
     """Time/data-freshness gate for new entries. Returns '' if allowed, else reason."""
     now = now or datetime.now()
+    window = f"{ENTRY_WINDOW_START:%H:%M}-{ENTRY_WINDOW_END:%H:%M}"
     if not (ENTRY_WINDOW_START <= now.time() <= ENTRY_WINDOW_END):
+        if trace is not None:
+            trace.fail("gate", "entry_window", "outside_entry_window",
+                       label="Entry window", observed=now.strftime("%H:%M"),
+                       threshold=window,
+                       summary=f"Signal at {now:%H:%M} outside entry window {window}")
         return "outside_entry_window"
     if not is_trading_day(now.date()):
+        if trace is not None:
+            trace.fail("gate", "trading_day", "not_trading_day",
+                       label="Trading day", observed=False,
+                       summary=f"{now.date().isoformat()} is not a trading day")
         return "not_trading_day"
+    if trace is not None:
+        trace.check("gate", "trading_day", "pass", label="Trading day", observed=True)
+        trace.check("gate", "entry_window", "pass", label="Entry window",
+                    observed=now.strftime("%H:%M"), threshold=window)
     agg = redis.hgetall(f"data:options_agg:{symbol}")
+    try:
+        agg_age = round(now.timestamp() - float(agg.get("last_updated", 0)), 1)
+    except (TypeError, ValueError):
+        agg_age = None
     if engine.is_agg_data_stale(agg, now=now.timestamp(), max_age_seconds=ENTRY_MAX_AGG_AGE_SECONDS):
+        if trace is not None:
+            trace.fail("gate", "options_agg_age", "stale_options_agg",
+                       label="Options aggregate age", observed=agg_age,
+                       threshold=ENTRY_MAX_AGG_AGE_SECONDS, unit="s",
+                       summary=(f"Options aggregate is {agg_age}s old "
+                                f"(limit {ENTRY_MAX_AGG_AGE_SECONDS}s)" if agg_age is not None
+                                else f"Options aggregate is missing (limit {ENTRY_MAX_AGG_AGE_SECONDS}s)"))
         return "stale_options_agg"
-    # Option-chain context (per-expiry OI/PCR/max-pain) comes from the
-    # data-gateway's Sensibull fetch, not from the tick stream. If that fetch
-    # is down, analysers would decide on stale chain data: refuse the entry
-    # (set PAPER_MAX_SENSIBULL_AGE_SECONDS=0 to disable this guard).
+    if trace is not None:
+        trace.check("gate", "options_agg_age", "pass", label="Options aggregate age",
+                    observed=agg_age, threshold=ENTRY_MAX_AGG_AGE_SECONDS, unit="s")
     max_age = _max_sensibull_age_seconds()
     if max_age > 0 and symbol in constant.LIVE_OPTIONS_INDICES:
         age = _sensibull_age_seconds(redis, symbol, now)
         if age is None or age > max_age:
+            if trace is not None:
+                trace.fail("gate", "sensibull_age", "stale_sensibull",
+                           label="Sensibull fetch age",
+                           observed=round(age, 1) if age is not None else None,
+                           threshold=max_age, unit="s",
+                           summary=(f"Sensibull fetch is {round(age, 1)}s old (limit {max_age}s)"
+                                    if age is not None else
+                                    f"Sensibull fetch age unavailable (limit {max_age}s)"))
             return "stale_sensibull"
+        if trace is not None:
+            trace.check("gate", "sensibull_age", "pass", label="Sensibull fetch age",
+                        observed=round(age, 1), threshold=max_age, unit="s")
+    elif trace is not None:
+        trace.skip("gate", "sensibull_age", label="Sensibull fetch age",
+                   note="guard disabled (max age 0)")
     return ""
 
 
@@ -515,7 +557,8 @@ def _decision_spot(redis, symbol: str):
 def _record_decision(signal, action: str, *, reason: str = "", spot=None,
                      margin_per_lot=None, lots=None, pinn_z=None,
                      max_loss_per_lot=None, r_multiple=None, risk_flag=None,
-                     mark_policy=None) -> None:
+                     mark_policy=None, detail=None) -> None:
+    detail = detail if isinstance(detail, dict) else None
     get_decision_recorder().record({
         "symbol": signal.symbol,
         "strategy": signal.strategy,
@@ -536,13 +579,16 @@ def _record_decision(signal, action: str, *, reason: str = "", spot=None,
         "r_multiple": r_multiple,
         "risk_flag": risk_flag,
         "mark_policy": mark_policy,
+        "decision_id": detail.get("decision_id") if detail else None,
+        "detail_json": json.dumps(detail, default=str) if detail else None,
+        "config_versions": json.dumps(detail.get("config_versions")) if detail else None,
     })
 
 
 def record_entry_rejection(redis, signal, reason: str, now=None, *, spot=None,
                            margin_per_lot=None, lots=None, pinn_z=None,
                            max_loss_per_lot=None, r_multiple=None, risk_flag=None,
-                           mark_policy=None) -> None:
+                           mark_policy=None, detail=None) -> None:
     """Make every blocked entry attributable (log + daily counter).
 
     The 2026-12-01 replay-vs-live gap could not be explained because rejections
@@ -564,7 +610,7 @@ def record_entry_rejection(redis, signal, reason: str, now=None, *, spot=None,
     _record_decision(signal, "rejected", reason=reason, spot=spot,
                      margin_per_lot=margin_per_lot, lots=lots, pinn_z=pinn_z,
                      max_loss_per_lot=max_loss_per_lot, r_multiple=r_multiple,
-                     risk_flag=risk_flag, mark_policy=mark_policy)
+                     risk_flag=risk_flag, mark_policy=mark_policy, detail=detail)
 
 
 def get_rejection_counts(redis, day: str) -> dict[str, int]:
@@ -576,40 +622,119 @@ def get_rejection_counts(redis, day: str) -> dict[str, int]:
     }
 
 
+def _new_trace(signal, pipeline: str = "paper_trading.handle_entry_signal") -> Trace:
+    trace = Trace(pipeline=pipeline)
+    sc = signal.signal_context or {}
+    criteria = sc.get("criteria")
+    trace.context["signal"] = {
+        "strategy": signal.strategy, "source": signal.signal_source,
+        "level": signal.level, "score": signal.score,
+        "direction": signal.direction, "mode": signal.mode,
+        "expiry": signal.expiry,
+        "put_wall_strike": signal.put_wall_strike,
+        "call_wall_strike": signal.call_wall_strike,
+        "iv_percentile": signal.iv_percentile, "sr_level": signal.sr_level,
+        "criteria": criteria,
+        "signal_context": {k: v for k, v in sc.items() if k in (
+            "fair_iv", "live_iv", "overpriced_type", "fair_iv_ce", "fair_iv_pe",
+            "pinn_would_veto", "pinn_z", "pinn_confirmed")},
+    }
+    trace.check("signal", "source", "info", label="Source", observed=signal.signal_source)
+    if isinstance(criteria, dict) and criteria.get("conditions_met") is not None:
+        met = criteria.get("conditions_met")
+        total = criteria.get("conditions_total") or 6
+        trace.check("signal", "setup_conditions", "pass" if met >= 5 else "info",
+                    label="Setup conditions", observed=f"{met}/{total}",
+                    threshold=">= 5", detail=criteria)
+    if signal.score is not None:
+        trace.check("signal", "score", "info", label="Signal score", observed=signal.score)
+    return trace
+
+
+def _attach_market_context(trace, redis, signal) -> None:
+    try:
+        agg = redis.hgetall(f"data:options_agg:{signal.symbol}") or {}
+        tick = redis.hgetall(f"data:tick:{signal.symbol}") or {}
+    except Exception as exc:
+        logger.debug("[paper-trading] market context read failed: %s", exc)
+        return
+
+    def _num(value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    spot = _num(tick.get("last_price"))
+    prev_close = _num(tick.get("close"))
+    change = round((spot - prev_close) / prev_close * 100.0, 3) if spot and prev_close else None
+    trace.context["market"] = {
+        "spot": spot, "change_pct": change,
+        "chain_expiry": str(agg.get("expiry") or "")[:10],
+        "expiry": signal.expiry,
+        "dte_business": _num(agg.get("dte_business")),
+        "atm_strike": _num(agg.get("atm_strike")),
+        "atm_straddle": _num(agg.get("atm_straddle_premium")),
+        "atm_iv": _num(agg.get("atm_iv")),
+        "live_pcr": _num(agg.get("live_pcr")),
+        "max_pain": _num(agg.get("max_pain_strike")),
+        "put_wall": signal.put_wall_strike,
+        "call_wall": signal.call_wall_strike,
+    }
+
+
 def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None:
-    gate_reason = check_entry_gate(redis, signal.symbol)
+    trace = _new_trace(signal)
+    _attach_market_context(trace, redis, signal)
+    spot_now = _decision_spot(redis, signal.symbol)
+
+    gate_reason = check_entry_gate(redis, signal.symbol, trace=trace)
     if gate_reason:
-        record_entry_rejection(redis, signal, gate_reason,
-                               spot=_decision_spot(redis, signal.symbol))
+        record_entry_rejection(redis, signal, gate_reason, spot=spot_now,
+                               detail=trace.to_dict())
         return
 
     account = get_account(redis)
     open_positions = load_open_positions(redis)
 
     passed, reason = check_entry_filters(signal, redis, account, open_positions,
-                                         max_positions=int(_runtime_config.get("max_positions", MAX_POSITIONS)))
+                                         max_positions=int(_runtime_config.get("max_positions", MAX_POSITIONS)),
+                                         trace=trace)
     if not passed:
-        record_entry_rejection(redis, signal, reason,
-                               spot=_decision_spot(redis, signal.symbol))
+        record_entry_rejection(redis, signal, reason, spot=spot_now,
+                               detail=trace.to_dict())
         return
 
     # ── PINN confirmation (design doc 9.3, only for non-PINN-sourced
     # signals -- a PINN signal confirming itself would be circular) ──
     pinn_mode = _pinn_mode()
+    pinn_thresholds = {"suppress_below": PINN_CONFIRM_SUPPRESS_THRESHOLD,
+                       "boost_above": PINN_CONFIRM_BOOST_THRESHOLD}
     if signal.signal_source == "PINN_MISPRICING":
         if pinn_mode == "shadow":
-            record_entry_rejection(redis, signal, "pinn_shadow",
-                                   spot=_decision_spot(redis, signal.symbol),
-                                   pinn_z=get_pinn_confirmation(redis, signal))
+            pinn_z = get_pinn_confirmation(redis, signal)
+            trace.context["pinn"] = {"z": pinn_z, "mode": "shadow", "would_veto": False}
+            trace.fail("pinn", "pinn_shadow", "pinn_shadow",
+                       label="PINN-sourced signal (shadow mode)",
+                       observed=pinn_z, threshold=pinn_thresholds,
+                       summary=f"PINN-sourced {signal.signal_source} signal not opened in shadow mode (z={pinn_z})")
+            record_entry_rejection(redis, signal, "pinn_shadow", spot=spot_now,
+                                   pinn_z=pinn_z, detail=trace.to_dict())
             return
+        trace.info("pinn", "pinn_source", label="PINN-sourced signal",
+                   observed=pinn_mode, note="opened in enforce mode")
+        trace.context["pinn"] = {"z": None, "mode": pinn_mode, "would_veto": False}
     else:
         pinn_z = get_pinn_confirmation(redis, signal)
         if pinn_z is not None:
             if pinn_z < PINN_CONFIRM_SUPPRESS_THRESHOLD:
                 if pinn_mode == "enforce":
-                    record_entry_rejection(redis, signal, "pinn_suppressed",
-                                           spot=_decision_spot(redis, signal.symbol),
-                                           pinn_z=pinn_z)
+                    trace.context["pinn"] = {"z": pinn_z, "mode": pinn_mode, "would_veto": True}
+                    trace.fail("pinn", "pinn_z", "pinn_suppressed", label="PINN z",
+                               observed=round(pinn_z, 3), threshold=pinn_thresholds,
+                               summary=f"PINN z {pinn_z:.2f} < {PINN_CONFIRM_SUPPRESS_THRESHOLD} (enforce mode)")
+                    record_entry_rejection(redis, signal, "pinn_suppressed", spot=spot_now,
+                                           pinn_z=pinn_z, detail=trace.to_dict())
                     logger.info("[paper-trading] %s %s suppressed by PINN (z=%.2f < %.1f)",
                                 signal.symbol, signal.strategy, pinn_z, PINN_CONFIRM_SUPPRESS_THRESHOLD)
                     return
@@ -617,6 +742,10 @@ def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None
                             signal.symbol, signal.strategy, pinn_z)
                 signal.signal_context["pinn_would_veto"] = True
                 signal.signal_context["pinn_z"] = pinn_z
+                trace.context["pinn"] = {"z": pinn_z, "mode": "shadow", "would_veto": True}
+                trace.check("pinn", "pinn_z", "pass", label="PINN z",
+                            observed=round(pinn_z, 3), threshold=pinn_thresholds,
+                            note="shadow mode; would veto: yes")
                 try:
                     redis.hincrby("paper:pinn_shadow", "would_veto", 1)
                 except Exception as exc:
@@ -626,45 +755,81 @@ def _handle_entry_signal(redis, span_calculator: SpanCalculator, signal) -> None
                             signal.symbol, signal.strategy, pinn_z, PINN_CONFIRM_BOOST_THRESHOLD)
                 signal.signal_context["pinn_confirmed"] = True
                 signal.signal_context["pinn_z"] = pinn_z
+                trace.context["pinn"] = {"z": pinn_z, "mode": pinn_mode,
+                                         "would_veto": False, "boosted": True}
+                trace.check("pinn", "pinn_z", "pass", label="PINN z",
+                            observed=round(pinn_z, 3), threshold=pinn_thresholds,
+                            note=f"mode {pinn_mode}; boosted")
+            else:
+                trace.context["pinn"] = {"z": pinn_z, "mode": pinn_mode, "would_veto": False}
+                trace.check("pinn", "pinn_z", "pass", label="PINN z",
+                            observed=round(pinn_z, 3), threshold=pinn_thresholds,
+                            note=f"mode {pinn_mode}")
+        else:
+            trace.context["pinn"] = {"z": None, "mode": pinn_mode, "would_veto": False}
+            trace.skip("pinn", "pinn_z", label="PINN z", note="no z-score available")
 
-    # signal.mode comes straight from the analysis:results message for
-    # composite setups (worker.py now echoes the job's actual intraday/
-    # positional mode back onto the result -- see signal_router.py) or
-    # defaults to "intraday" for CONFLUENCE signals, which can only ever
-    # fire during market hours anyway (LIVE/INTRADAY layers don't exist
-    # outside 09:15-15:30).
     rejection: list[str] = []
     details: dict = {}
     position = build_position(signal, redis, span_calculator, account, mode=signal.mode,
                               risk_scale=float(_runtime_config.get("risk_scale", 1.0)),
-                              rejection_reason=rejection, details=details)
+                              rejection_reason=rejection, details=details,
+                              trace=trace)
     if position is None:
         record_entry_rejection(
             redis, signal, rejection[0] if rejection else "no_position",
             spot=details.get("spot"), margin_per_lot=details.get("margin_per_lot"),
             lots=details.get("lots"), max_loss_per_lot=details.get("max_loss_per_lot"),
             r_multiple=details.get("r_multiple"), risk_flag=details.get("risk_flag"),
-            mark_policy=position_mark_policy(),
+            mark_policy=position_mark_policy(), detail=trace.to_dict(),
         )
         return
     with _state_lock:
         # Re-read: margin may have moved while SPAN was being called.
-        if portfolio_margin_exceeded(get_account(redis), new_margin=position.margin_blocked):
+        acct_after = get_account(redis)
+        new_margin_total = acct_after.margin_used + position.margin_blocked
+        if portfolio_margin_exceeded(acct_after, new_margin=position.margin_blocked):
+            cap = MAX_PORTFOLIO_MARGIN_PCT * acct_after.capital
+            trace.fail("execution", "portfolio_margin_after_trade",
+                       "portfolio_margin_exceeded_with_new",
+                       label="Portfolio margin after trade",
+                       observed=round(new_margin_total, 2), threshold=round(cap, 2),
+                       summary=f"Margin after trade ₹{new_margin_total:,.0f} > cap ₹{cap:,.0f}")
             record_entry_rejection(
                 redis, signal, "portfolio_margin_exceeded_with_new",
                 spot=details.get("spot"),
                 margin_per_lot=details.get("margin_per_lot"),
                 lots=details.get("lots"),
+                max_loss_per_lot=details.get("max_loss_per_lot"),
+                r_multiple=details.get("r_multiple"),
+                risk_flag=details.get("risk_flag"),
+                mark_policy=position_mark_policy(),
+                detail=trace.to_dict(),
             )
             return
         persist_new_position(redis, position)
+        trace.outcome = "entry"
+        trace.summary = (
+            f"Entered {signal.strategy} on {signal.symbol} · {details.get('lots')} lot(s) · "
+            f"credit ₹{position.entry_credit:,.0f} · "
+            f"max loss/lot ₹{details.get('max_loss_per_lot') or 0:,.0f} · "
+            f"R {details.get('r_multiple') or 0:.2f}"
+        )
+        trace.check("execution", "portfolio_margin", "pass",
+                    label="Portfolio margin after trade",
+                    observed=round(new_margin_total, 2),
+                    threshold=round(MAX_PORTFOLIO_MARGIN_PCT * acct_after.capital, 2))
+        trace.check("execution", "persisted", "pass", label="Position persisted",
+                    observed=position.position_id)
+        trace.context.setdefault("execution", {})["position_id"] = position.position_id
         _record_decision(signal, "entry", spot=details.get("spot"),
                          margin_per_lot=details.get("margin_per_lot"),
                          lots=details.get("lots"),
                          max_loss_per_lot=details.get("max_loss_per_lot"),
                          r_multiple=details.get("r_multiple"),
                          risk_flag=details.get("risk_flag"),
-                         mark_policy=position_mark_policy())
+                         mark_policy=position_mark_policy(),
+                         detail=trace.to_dict())
 
 
 def drain_signal_queues(redis, span_calculator: SpanCalculator) -> int:

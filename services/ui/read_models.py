@@ -347,11 +347,47 @@ def get_decisions(settings: Settings, date_str: str | None = None, *,
     if "ts" in frame.columns:
         frame = frame.sort_values("ts")
     frame = frame.tail(limit)
-    rows = [{k: _json_safe(v) for k, v in row.items()}
-            for row in frame.to_dict("records")]
+    rows = []
+    for row in frame.to_dict("records"):
+        clean = {k: _json_safe(v) for k, v in row.items()}
+        detail_raw = clean.pop("detail_json", None)
+        clean.pop("config_versions", None)
+        clean["has_detail"] = isinstance(detail_raw, str) and bool(detail_raw)
+        if not clean.get("decision_id"):
+            clean["decision_id"] = None
+        rows.append(clean)
     rows.reverse()
     return {"schema_version": SCHEMA_VERSION, "date": day, "missing": False,
             "count": len(rows), "items": rows}
+
+
+def get_decision_detail(settings: Settings, date_str: str, decision_id: str) -> dict | None:
+    """One decision row + its parsed DecisionTrace (None for legacy rows)."""
+    day = _validate_day(date_str)
+    path = Path(settings.data_dir) / "paper_decisions" / day / "decisions.parquet"
+    if not path.exists():
+        return None
+    try:
+        frame = pd.read_parquet(path)
+    except Exception as exc:
+        logger.error("[ui-read] decisions read failed (%s): %s", path, exc)
+        raise RuntimeError("decisions file unreadable") from exc
+    if "decision_id" not in frame.columns:
+        return None
+    match = frame[frame["decision_id"] == decision_id]
+    if match.empty:
+        return None
+    clean = {k: _json_safe(v) for k, v in match.iloc[-1].to_dict().items()}
+    detail_raw = clean.pop("detail_json", None)
+    clean.pop("config_versions", None)
+    detail = None
+    if isinstance(detail_raw, str) and detail_raw:
+        try:
+            detail = json.loads(detail_raw)
+        except ValueError as exc:
+            logger.warning("[ui-read] detail_json unparseable for %s: %s", decision_id, exc)
+    clean["has_detail"] = isinstance(detail, dict)
+    return {"schema_version": SCHEMA_VERSION, "date": day, "item": clean, "detail": detail}
 
 
 def get_rejections(redis, date_str: str | None = None,

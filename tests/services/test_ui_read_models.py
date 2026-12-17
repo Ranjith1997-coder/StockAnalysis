@@ -246,3 +246,43 @@ def test_logs_allowlist_and_token_scrubbing(monkeypatch):
         rm.get_logs("ssh.service")
     with pytest.raises(RuntimeError):
         rm.get_logs("stockanalysis", lines=50)
+
+
+def test_decision_detail_and_legacy_rows(tmp_path):
+    settings = _settings(tmp_path)
+    folder = settings.data_dir / "paper_decisions" / TODAY
+    folder.mkdir(parents=True)
+    detail = {"trace_version": 1, "decision_id": "d1", "outcome": "rejected",
+              "reason": "stale_quote", "stages": []}
+    frame = pd.DataFrame([
+        {"ts": "2026-12-16T09:20:00", "symbol": "NIFTY", "strategy": "IRON_CONDOR",
+         "action": "rejected", "reason": "stale_quote", "decision_id": "d1",
+         "detail_json": json.dumps(detail), "config_versions": None},
+        {"ts": "2026-12-16T09:25:00", "symbol": "SENSEX", "strategy": "IRON_CONDOR",
+         "action": "rejected", "reason": "duplicate_position", "decision_id": None,
+         "detail_json": None, "config_versions": None},
+    ])
+    frame.to_parquet(folder / "decisions.parquet", index=False)
+    listed = rm.get_decisions(settings, date_str=TODAY)
+    by_symbol = {i["symbol"]: i for i in listed["items"]}
+    assert by_symbol["NIFTY"]["has_detail"] is True
+    assert by_symbol["NIFTY"]["decision_id"] == "d1"
+    assert "detail_json" not in by_symbol["NIFTY"]
+    assert by_symbol["SENSEX"]["has_detail"] is False
+    out = rm.get_decision_detail(settings, TODAY, "d1")
+    assert out is not None and out["detail"]["reason"] == "stale_quote"
+    assert out["item"]["symbol"] == "NIFTY"
+    assert rm.get_decision_detail(settings, TODAY, "nope") is None
+
+
+def test_decision_detail_missing_or_legacy_file(tmp_path):
+    settings = _settings(tmp_path)
+    assert rm.get_decision_detail(settings, TODAY, "x") is None
+    folder = settings.data_dir / "paper_decisions" / TODAY
+    folder.mkdir(parents=True)
+    pd.DataFrame([{"ts": "2026-12-16T09:20:00", "symbol": "NIFTY", "strategy": "X",
+                   "action": "entry", "reason": ""}]).to_parquet(
+        folder / "decisions.parquet", index=False)
+    assert rm.get_decision_detail(settings, TODAY, "x") is None
+    listed = rm.get_decisions(settings, date_str=TODAY)
+    assert listed["items"][0]["has_detail"] is False

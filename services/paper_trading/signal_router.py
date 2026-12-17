@@ -136,6 +136,14 @@ def parse_analysis_result(fields: dict) -> tuple[list[EntrySignal], list[ExitSig
                     iv_percentile=float(setup.get("iv_percentile", 0) or 0),
                     signal_source="RANGE_BOUND_SETUP",
                     mode=mode,
+                    signal_context={"criteria": {
+                        "conditions_met": setup.get("conditions_met"),
+                        "conditions_total": 6,
+                        "conditions_detail": setup.get("conditions_detail", []),
+                        "triggers": setup.get("triggers", {}),
+                        "setup_type": setup.get("setup_type"),
+                        "iv_percentile": setup.get("iv_percentile"),
+                    }},
                 ))
             except (KeyError, TypeError, ValueError) as e:
                 logger.warning("[signal_router] Malformed RANGE_BOUND_SETUP for %s: %s", symbol, e)
@@ -152,6 +160,12 @@ def parse_analysis_result(fields: dict) -> tuple[list[EntrySignal], list[ExitSig
                 sr_level=float(setup["sr_level"]),
                 signal_source="SKEW_FADE_SETUP",
                 mode=mode,
+                signal_context={"criteria": {
+                    "fade_direction": setup.get("fade_direction"),
+                    "sr_level": setup.get("sr_level"),
+                    "conditions_detail": setup.get("conditions_detail", []),
+                    "triggers": setup.get("triggers", {}),
+                }},
             ))
         except (KeyError, TypeError, ValueError) as e:
             logger.warning(f"[signal_router] Malformed SKEW_FADE_SETUP for {symbol}: {e}")
@@ -371,18 +385,79 @@ def correlated_naked_cap_hit(open_positions: list[PaperPosition], direction: str
 
 def check_entry_filters(signal: EntrySignal, redis, account: PaperAccount,
                          open_positions: list[PaperPosition],
-                         max_positions: int = MAX_POSITIONS) -> tuple[bool, str]:
+                         max_positions: int = MAX_POSITIONS,
+                         trace=None) -> tuple[bool, str]:
     """Run all entry filters in order. Returns (passed, reason_if_rejected)."""
+    open_count = redis.hlen(POSITIONS_OPEN_KEY)
     if has_cooldown_lock(redis, signal.symbol, signal.strategy):
+        if trace is not None:
+            trace.fail("filters", "cooldown", "cooldown_active",
+                       label="Cooldown", observed="active", threshold="none",
+                       summary=f"Cooldown active for {signal.symbol} {signal.strategy}")
         return False, "cooldown_active"
-    if redis.hlen(POSITIONS_OPEN_KEY) >= max_positions:
+    if trace is not None:
+        trace.check("filters", "cooldown", "pass", label="Cooldown", observed="none")
+
+    if open_count >= max_positions:
+        if trace is not None:
+            trace.fail("filters", "max_positions", "max_positions_reached",
+                       label="Max positions", observed=open_count, threshold=max_positions,
+                       summary=f"Open positions {open_count} at max {max_positions}")
         return False, "max_positions_reached"
+    if trace is not None:
+        trace.check("filters", "max_positions", "pass", label="Max positions",
+                    observed=open_count, threshold=max_positions)
+
     if has_duplicate_position(open_positions, signal.symbol, signal.strategy):
+        dup = next((p.position_id for p in open_positions
+                    if p.symbol == signal.symbol and p.strategy == signal.strategy), "")
+        if trace is not None:
+            trace.fail("filters", "duplicate", "duplicate_position",
+                       label="Duplicate position", observed=dup or "existing",
+                       threshold="none",
+                       summary=f"Already holding {signal.symbol} {signal.strategy} ({dup})")
         return False, "duplicate_position"
+    if trace is not None:
+        trace.check("filters", "duplicate", "pass", label="Duplicate position", observed="none")
+
     if portfolio_margin_exceeded(account):
+        cap = MAX_PORTFOLIO_MARGIN_PCT * account.capital
+        if trace is not None:
+            trace.fail("filters", "margin", "portfolio_margin_exceeded",
+                       label="Portfolio margin", observed=round(account.margin_used, 2),
+                       threshold=round(cap, 2),
+                       summary=f"Margin used ₹{account.margin_used:,.0f} ≥ cap ₹{cap:,.0f}")
         return False, "portfolio_margin_exceeded"
+    if trace is not None:
+        cap = MAX_PORTFOLIO_MARGIN_PCT * account.capital
+        trace.check("filters", "margin", "pass", label="Portfolio margin",
+                    observed=round(account.margin_used, 2), threshold=round(cap, 2))
+
     if daily_loss_limit_hit(account):
+        limit = DAILY_LOSS_LIMIT_PCT * account.capital
+        if trace is not None:
+            trace.fail("filters", "daily_loss", "daily_loss_limit_hit",
+                       label="Daily loss", observed=round(account.daily_realized_pnl, 2),
+                       threshold=round(limit, 2),
+                       summary=f"Day P&L ₹{account.daily_realized_pnl:,.0f} ≤ limit ₹{limit:,.0f}")
         return False, "daily_loss_limit_hit"
+    if trace is not None:
+        limit = DAILY_LOSS_LIMIT_PCT * account.capital
+        trace.check("filters", "daily_loss", "pass", label="Daily loss",
+                    observed=round(account.daily_realized_pnl, 2), threshold=round(limit, 2))
+
     if signal.strategy in NAKED_STRATEGIES and correlated_naked_cap_hit(open_positions, signal.direction):
+        if trace is not None:
+            trace.fail("filters", "naked_cap", "correlated_naked_cap_hit",
+                       label="Correlated naked cap", observed=signal.direction,
+                       threshold=MAX_CORRELATED_NAKED,
+                       summary=f"Naked shorts in {signal.direction} at cap {MAX_CORRELATED_NAKED}")
         return False, "correlated_naked_cap_hit"
+    if trace is not None:
+        if signal.strategy in NAKED_STRATEGIES:
+            trace.check("filters", "naked_cap", "pass", label="Correlated naked cap",
+                        observed=signal.direction, threshold=MAX_CORRELATED_NAKED)
+        else:
+            trace.skip("filters", "naked_cap", label="Correlated naked cap",
+                       note="defined-risk strategy")
     return True, ""

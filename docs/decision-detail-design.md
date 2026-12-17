@@ -1,6 +1,6 @@
 # Decision detail — expandable decision criteria (design)
 
-Status: **design for review** · 2026-12-17 · Scope: UI-0 Decisions screen
+Status: **DD-1 capture + DD-2 API/UI implemented** (2026-12-17; deploy after close) · Scope: UI-0 Decisions screen
 deep-dive. Every row (entry or rejection) expands inline to show **which
 criteria** evaluated, their observed values vs thresholds, and the context that
 produced the outcome.
