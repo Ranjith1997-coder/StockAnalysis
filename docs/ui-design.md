@@ -389,6 +389,7 @@ Each screen: panels, data source, refresh, actions.
 > Alerts inbox + Telegram escalation design: [`alerts-design.md`](./alerts-design.md).
 > Revamp (per-stock alert views, Intraday/Positional toggle, activity heatmap, Day Info tab): [`alerts-revamp-design.md`](./alerts-revamp-design.md).
 > Overview home-page Market Pulse (indices, top/bottom 5, world & commodities): [`overview-pulse-design.md`](./overview-pulse-design.md).
+> Overview follow-up (simplified header + live world/commodity quotes after hours with open/closed status): [`overview-live-world-design.md`](./overview-live-world-design.md).
 
 > Deep-dive: every decision row expands into the full criteria trace — see
 > [`decision-detail-design.md`](./decision-detail-design.md).
