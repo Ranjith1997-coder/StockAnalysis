@@ -54,9 +54,27 @@ class TestRegisterOneSymbol:
         near_rows = _options_df()
         near_tokens = set(near_rows.loc[near_rows["expiry"] == NEAR_EXPIRY, "instrument_token"])
         assert option_tokens == near_tokens
-        # current AND next futures are registered
+        # current AND next futures are registered for an index symbol
         future_tokens = set(reg.get_all_tokens_of_type(md_main.TokenType.FUTURE))
         assert future_tokens == {998, 999}
+
+    def test_stock_symbols_register_only_current_futures(self, monkeypatch):
+        monkeypatch.setattr(shared.app_ctx, "stockExpires", ["x"], raising=False)
+        reg = TokenRegistry()
+        stock = Stock("Reliance Industries", "RELIANCE")
+        options = pd.DataFrame([
+            {"instrument_token": 21, "tradingsymbol": "RELCE", "expiry": NEAR_EXPIRY,
+             "strike": 1500.0, "instrument_type": "CE", "name": "RELIANCE"},
+        ])
+        futures = pd.DataFrame([
+            {"instrument_token": 11, "tradingsymbol": "RELFUT", "expiry": NEAR_EXPIRY,
+             "instrument_type": "FUT", "name": "RELIANCE"},
+            {"instrument_token": 12, "tradingsymbol": "RELFUT_NEXT", "expiry": FAR_EXPIRY,
+             "instrument_type": "FUT", "name": "RELIANCE"},
+        ])
+        md_main._register_one_symbol(reg, stock, options, futures, md_main.TokenType.EQUITY)
+        future_tokens = set(reg.get_all_tokens_of_type(md_main.TokenType.FUTURE))
+        assert future_tokens == {11}
 
 
 class TestSensibullMode:

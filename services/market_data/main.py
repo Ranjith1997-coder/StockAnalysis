@@ -234,9 +234,12 @@ def _register_one_symbol(registry, stock, all_options_df, all_futures_df, parent
             expiry=str(expiry_dates[0]),
         ))
 
-    # Current AND next futures: the next contract carries rollover OI and basis,
-    # and was previously recorded in futures_mdata but never subscribed.
-    for expiry_day in futures_expiry_dates[:2]:
+    # Current AND next futures for the option indices (rollover OI/basis);
+    # stocks keep only the current futures — registering two per stock pushed
+    # the WS1 base subscription to 630 tokens, over Kite's 500-instrument cap
+    # on reconnect (2026-12-17 09:46 incident).
+    futures_keep = 2 if symbol in constant.LIVE_OPTIONS_INDICES else 1
+    for expiry_day in futures_expiry_dates[:futures_keep]:
         for _, row in futures_by_expiry[expiry_day].iterrows():
             registry.register(TokenInfo(
                 token=int(row["instrument_token"]),
