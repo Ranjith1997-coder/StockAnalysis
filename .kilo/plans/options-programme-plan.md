@@ -203,6 +203,15 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-17 — UI-0 deployed on the server: `stockanalysis-ui` linked/enabled,
+  bound to the Tailscale IP `100.92.21.31:8787` (no public exposure), login
+  verified with live data (3 indices DQ OK; 3 open positions; rejections incl.
+  new `no_quote`/`stale_options_agg`). UI service versioned like every other
+  service via `services/common/version.py`: `service:registry:ui` and
+  `/healthz` carry `version=1.0.0+<commit>`, `commit`, `dirty`. Fixed pip
+  conflict on server: `typing_extensions` bumped 4.14.1 -> 4.16.0 (pydantic
+  2.14 needs >=4.16). Core registry name fixed (`auth-service`, `orchestrator`).
+  Trading services were not restarted mid-session (still running 7b0798e).
 - 2026-12-16 — **UI-0 implemented**: new `services/ui` FastAPI backend (scrypt login +
   HMAC session/CSRF, login throttle; read models for overview/positions/trades/
   decisions/rejections/config/audit/ops/logs with token scrub + unit allowlist;

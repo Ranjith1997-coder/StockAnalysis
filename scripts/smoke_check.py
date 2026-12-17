@@ -16,7 +16,7 @@ Checks (see docs/testing-strategy.md T6):
     options_agg     fresh within 10 s during market hours (per live index)
     chain_expiry    live chain expiry is not in the past; keyed chain exists (market hours)
     ws_ticks        per-socket tick age and watchdog state during market hours
-    ws2_subs        <= WS_MAX_OPTION_SUBSCRIPTIONS (the 2026-11-23 incident)
+    ws1/ws2_subs    each <= WS_MAX_OPTION_SUBSCRIPTIONS (the 2026-11-23 and 2026-12-17 incidents)
     capture         today's manifest exists and files > 0
     ui              UI backend /healthz responds on 127.0.0.1:8787
     errors          no Traceback in the last 5 minutes of any service journal
@@ -272,15 +272,29 @@ def check_sensibull_fresh() -> list[Check]:
 
 
 def check_ws2_subs() -> list[Check]:
-    raw = redis_cli("HGET", "service:registry:market-data", "ws2_subs")
+    key = "service:registry:market-data"
+    checks: list[Check] = []
+    raw = redis_cli("HGET", key, "ws2_subs")
     try:
         subs = int(raw)
     except ValueError:
-        return [Check("ws2_subs", False, f"unreadable ws2_subs {raw!r}")]
-    return [Check(
-        "ws2_subs", subs <= WS_LIMIT,
-        f"{subs} subscribed (limit {WS_LIMIT}); a value above 500 is rejected by Kite",
-    )]
+        checks.append(Check("ws2_subs", False, f"unreadable ws2_subs {raw!r}"))
+    else:
+        checks.append(Check(
+            "ws2_subs", subs <= WS_LIMIT,
+            f"{subs} subscribed (limit {WS_LIMIT}); a value above 500 is rejected by Kite",
+        ))
+    raw1 = redis_cli("HGET", key, "ws1_subs")
+    try:
+        subs1 = int(raw1)
+    except ValueError:
+        subs1 = None
+    if subs1 is not None:
+        checks.append(Check(
+            "ws1_subs", subs1 <= WS_LIMIT,
+            f"{subs1} subscribed (limit {WS_LIMIT}); a value above 500 is rejected on reconnect",
+        ))
+    return checks
 
 
 def check_ws_ticks() -> list[Check]:
@@ -381,7 +395,10 @@ def check_capture() -> list[Check]:
 
 
 def check_ui() -> list[Check]:
-    code, out = ssh("curl -fsS --max-time 5 http://127.0.0.1:8787/healthz", timeout=15)
+    host = SERVER.rsplit("@", 1)[-1]
+    cmd = (f"curl -fsS --max-time 5 http://127.0.0.1:8787/healthz 2>/dev/null "
+           f"|| curl -fsS --max-time 5 http://{host}:8787/healthz")
+    code, out = ssh(cmd, timeout=15)
     ok = code == 0 and '"status":"ok"' in out.replace(" ", "")
     lines = [line for line in out.strip().splitlines() if line.strip()]
     detail = lines[-1][:100] if lines else "no response"

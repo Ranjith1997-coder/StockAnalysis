@@ -12,8 +12,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # Registry entries expected to be beating during a live session. Missing ones
 # are reported explicitly by /overview instead of silently disappearing.
 CORE_REGISTRY_SERVICES = (
-    "auth",
+    "auth-service",
     "notification-service",
+    "orchestrator",
     "data-gateway",
     "market-data",
     "analysis-engine",

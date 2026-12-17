@@ -106,7 +106,7 @@ def test_overview_shape_dq_and_services(tmp_path):
     services = {s["name"]: s for s in data["services"]}
     assert services["market-data"]["ok"] is True
     assert services["analysis-engine:w1"]["ok"] is True
-    assert services["auth"]["status"] == "missing" and services["auth"]["ok"] is False
+    assert services["auth-service"]["status"] == "missing" and services["auth-service"]["ok"] is False
     assert data["account"]["capital"] == pytest.approx(1_000_000.0)
     assert data["account"]["open_r_used"] == pytest.approx(0.45)
     assert data["session"]["deployed_sha"] == "abc123"

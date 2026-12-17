@@ -13,9 +13,16 @@ SPEC.loader.exec_module(smoke)
 
 
 def test_healthy_ui_passes(monkeypatch):
-    monkeypatch.setattr(smoke, "ssh", lambda cmd, timeout=15: (0, '{"status": "ok", "service": "ui"}'))
+    seen = {}
+
+    def fake_ssh(cmd, timeout=15):
+        seen["cmd"] = cmd
+        return (0, '{"status": "ok", "service": "ui"}')
+
+    monkeypatch.setattr(smoke, "ssh", fake_ssh)
     checks = smoke.check_ui()
     assert len(checks) == 1 and checks[0].ok and checks[0].name == "ui:healthz"
+    assert "127.0.0.1:8787/healthz" in seen["cmd"] and ":8787/healthz" in seen["cmd"]
 
 
 def test_unreachable_ui_fails(monkeypatch):
