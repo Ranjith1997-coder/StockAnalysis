@@ -420,6 +420,9 @@ def _start_sensibull_feeds(tm: ZerodhaTickerManager, enrichment_only: bool):
 
 _prev_total_ticks = 0
 
+_DTE_LAST: dict[str, tuple] = {}
+
+
 def _patch_contract_dte(publisher: SnapshotPublisher | None, now: datetime | None = None) -> None:
     """Publish calendar/business days to expiry into each index aggregate.
 
@@ -431,7 +434,7 @@ def _patch_contract_dte(publisher: SnapshotPublisher | None, now: datetime | Non
     now = now or datetime.now(IST)
     try:
         from common.market_calendar import is_trading_day
-        from lib.fno.conventions import calendar_dte, business_dte
+        from lib.fno.conventions import MARKET_CLOSE, calendar_dte, business_dte
     except Exception as exc:
         logger.debug("[market-data] dte helpers unavailable: %s", exc)
         return
@@ -441,11 +444,15 @@ def _patch_contract_dte(publisher: SnapshotPublisher | None, now: datetime | Non
         expiry = idx._tick_store.options_aggregate.get("expiry")
         if not expiry:
             continue
+        dte_key = (now.date().isoformat(), str(expiry)[:10], now.time() < MARKET_CLOSE)
+        if _DTE_LAST.get(idx.stock_symbol) == dte_key:
+            continue
         try:
             idx._tick_store.patch_options_aggregate({
                 "dte_calendar": calendar_dte(now, expiry),
                 "dte_business": business_dte(now, expiry, is_trading_day),
             })
+            _DTE_LAST[idx.stock_symbol] = dte_key
         except Exception as exc:
             logger.debug("[market-data] dte patch failed for %s: %s", idx.stock_symbol, exc)
 

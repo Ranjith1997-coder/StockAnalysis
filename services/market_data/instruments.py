@@ -80,21 +80,22 @@ class InstrumentMaster:
             logger.info("[instruments] refreshed: %d rows", len(frame))
             return frame
 
-    def _segment(self, segments: tuple[str, ...]) -> pd.DataFrame:
-        frame = self.refresh()
+    def _segment(self, segments: tuple[str, ...], refresh: bool = True) -> pd.DataFrame:
+        frame = self.refresh() if refresh else (self._frame if self._frame is not None else self.refresh())
         if frame.empty or "segment" not in frame.columns:
             return pd.DataFrame()
         return frame[frame["segment"].isin(segments)].copy()
 
-    def options(self) -> pd.DataFrame:
-        return self._segment(OPTION_SEGMENTS)
+    def options(self, refresh: bool = True) -> pd.DataFrame:
+        return self._segment(OPTION_SEGMENTS, refresh=refresh)
 
-    def futures(self) -> pd.DataFrame:
-        return self._segment(FUTURES_SEGMENTS)
+    def futures(self, refresh: bool = True) -> pd.DataFrame:
+        return self._segment(FUTURES_SEGMENTS, refresh=refresh)
 
-    def option_expiries(self, symbol: str, today: date | None = None) -> list[date]:
+    def option_expiries(self, symbol: str, today: date | None = None,
+                        refresh: bool = True) -> list[date]:
         today = today or date.today()
-        frame = self.options()
+        frame = self.options(refresh=refresh)
         if frame.empty or "name" not in frame.columns:
             return []
         return expiries_on_or_after(frame.loc[frame["name"] == symbol, "expiry"], today)

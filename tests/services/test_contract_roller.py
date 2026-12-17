@@ -114,3 +114,39 @@ def test_subscription_waits_for_a_spot_then_retries():
     stock._tick_store._zerodha_data["last_price"] = 24510.0
     assert roller.tick_once(datetime(2026, 12, 15, 8, 51)) == []
     manager.subscribe_options_for_symbol.assert_called_once_with("NIFTY", 24510.0)
+
+
+def test_no_instrument_refresh_during_session():
+    from datetime import datetime
+
+    from common.Stock import Stock
+    from common.token_registry import TokenRegistry
+    from services.market_data.contract_roller import ContractRoller
+    from services.market_data.instruments import InstrumentMaster
+
+    class _CountingKite:
+        def __init__(self, rows):
+            self.rows = rows
+            self.calls = 0
+
+        def instruments(self):
+            self.calls += 1
+            return self.rows
+
+    today, nxt = date(2026, 12, 15), date(2026, 12, 22)
+    kite = _CountingKite(_rows(today, nxt))
+    master = InstrumentMaster(kite, ttl_seconds=0)   # every refresh would hit the network
+    master.refresh()
+    assert kite.calls == 1
+    stock = Stock("Nifty 50", "NIFTY", is_index=True)
+    stock._tick_store.set_options_expiry("2026-12-15")
+    roller = ContractRoller(
+        MagicMock(), TokenRegistry(), master, MagicMock(),
+        stock_by_symbol={"NIFTY": stock},
+        now_fn=lambda: datetime(2026, 12, 15, 10, 0),
+        is_trading_day_fn=lambda day: True, poll_s=3600,
+    )
+    roller.tick_once(datetime(2026, 12, 15, 10, 0))   # mid-session: no refresh
+    assert kite.calls == 1
+    roller.tick_once(datetime(2026, 12, 15, 8, 40))   # pre-open: refresh allowed
+    assert kite.calls == 2

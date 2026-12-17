@@ -101,13 +101,17 @@ class ContractRoller(threading.Thread):
 
     def _target_expiry(self, symbol: str, now: datetime):
         today = now.date()
-        fresh = self.master.refresh()
-        if fresh is None:
-            return None
-        if now.time() >= PRE_ROLL_AFTER:
-            nxt = [d for d in self.master.option_expiries(symbol, today) if d > today]
+        clock = now.time()
+        # Never download/parse the ~130k-row instrument dump during the session:
+        # it holds the GIL for 10-16 s and starved the tick processor, causing
+        # options_agg staleness (2026-12-17 10:31 and 10:47 rejections).
+        may_refresh = clock < OPEN or clock >= PRE_ROLL_AFTER
+        if may_refresh:
+            self.master.refresh()
+        if clock >= PRE_ROLL_AFTER:
+            nxt = [d for d in self.master.option_expiries(symbol, today, refresh=False) if d > today]
             return nxt[0] if nxt else None
-        days = self.master.option_expiries(symbol, today)
+        days = self.master.option_expiries(symbol, today, refresh=False)
         return days[0] if days else None
 
     def _swap_allowed(self, current: str, target, now: datetime) -> bool:

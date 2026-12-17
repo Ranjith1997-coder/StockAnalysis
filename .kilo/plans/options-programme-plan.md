@@ -203,6 +203,27 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-17 — **G0 session 1 (SENSEX expiry)**: core green — NIFTY chain
+  2026-12-22 fresh, keyed chains present, mid marks on every leg, R sizing live
+  (NIFTY 2 lots 0.94R, BANKNIFTY 1 lot 0.27R, SENSEX 1 lot 0.36–0.38R),
+  PINN shadow `would_veto=5`, `no_quote`/`stale_quote` gates fired, watchdog
+  enforce, SENSEX rolled to 2026-12-24 at 15:36. 5 entries, 2W/3L,
+  day −₹224.13 (cumulative −₹3,729.22). Issues found and fixed: (1) WS1
+  reconnect 09:46 tried 630 tokens (>500) because PR2 registered next futures
+  for all F&O stocks → indices only, `5c7077e`, WS1 427 post-deploy, smoke
+  `ws1_subs` added; (2) tick processor restarts 09:17/09:47 followed WS
+  closes and the watchdog recovered in 15 s; (3) `stale_options_agg` bursts
+  (09:40, 10:31, 10:47) traced to the contract roller refreshing the
+  130k-row instrument dump inside market-data every 15 min, stalling the GIL
+  10–16 s → refresh only pre-open/post-close, DTE cached per day;
+  (4) SENSEX ICs collected ₹127–137 credit against ₹3.7k max loss (0.035R;
+  both "wins" net losers) → evidence for the Phase 4 EV gate / credit-width
+  floor; (5) ledger schema migrated (risk/mark/settlement fields, entry_spot,
+  leg `current_source`); WS capacity design written:
+  [`docs/ws-capacity-design.md`](../../docs/ws-capacity-design.md) — two
+  sockets at ~85 % of their 480 budget, a third WS is justified only for the
+  next-expiry chain (term structure/calendars, Phase 2), gated on proving the
+  enctoken allows three concurrent tickers (else D8 official API).
 - 2026-12-17 — **UI one-shot bundle implemented (pending after-close deploy)**:
   (A) paper-trading `pause`/`resume` commands + `paper:entry_gate` check
   (`entries_paused` rejection with trace); UI `POST /api/v1/actions/entry-gate`,
@@ -380,6 +401,7 @@ live execution — the box currently has no runtime protection.
 
 - [`docs/institutional-roadmap.md`](../../docs/institutional-roadmap.md) — institutional-grade assessment, findings and phased plan (supersedes the M3–M8 sequencing above)
 - [`docs/phase0-integrity-design.md`](../../docs/phase0-integrity-design.md) — Phase 0 complete design (contracts, task specs, PR plan, G0 gate, rollback)
+- [`docs/ws-capacity-design.md`](../../docs/ws-capacity-design.md) — WS token budgets, 500 cap, third-socket design
 - [`docs/ui-design.md`](../../docs/ui-design.md) — operator UI design (architecture, screens, config/weights model, API, UI-0..UI-3 slices)
 - [`options-indicators-roadmap.md`](./options-indicators-roadmap.md) — task-level specs (I/M/O/S/X items)
 - `docs/pinn-volatility-engine.md` — PINN model status and experiment log
