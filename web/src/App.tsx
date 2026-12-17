@@ -2563,6 +2563,7 @@ function DailySection({ doc }: { doc: Json }) {
   const sector = sections.sector_performance as Json | undefined
   const idx = sections.index_returns as Json | undefined
   const options = (doc.options_internals as Json | undefined) ?? {}
+  const week52 = sections.week52 as Json | undefined
   const indices = ((doc.market as Json | undefined)?.indices as Json[] | undefined) ?? []
   const pRows = ((participant?.last5 as Json[] | undefined) ?? [])[0] as Json | undefined
   const pNames = pRows ? Object.keys(pRows).filter((k) => k !== 'date') : []
@@ -2611,6 +2612,33 @@ function DailySection({ doc }: { doc: Json }) {
                 })}
               </tbody>
             </table>
+          )}
+        </Card>
+        <Card title="52-week High / Low">
+          {!week52 ? <div className="text-sm text-slate-500">No 52-week data recorded for this date (written after EOD analysis).</div> : (
+            <div className="grid gap-4 md:grid-cols-2">
+              {(['highs', 'lows'] as const).map((key) => {
+                const rows = (week52[key] as Json[] | undefined) ?? []
+                return (
+                  <div key={key}>
+                    <div className="mb-1 text-xs uppercase text-slate-500">{key === 'highs' ? '52W Highs' : '52W Lows'} ({rows.length})</div>
+                    {rows.length === 0 ? <div className="text-xs text-slate-500">None today.</div> : rows.slice(0, 15).map((r: Json) => (
+                      <div key={String(r.symbol)} className="flex justify-between border-t border-slate-800/60 py-0.5 text-xs">
+                        <span>{String(r.symbol)}</span>
+                        <span>
+                          <span className="font-mono">{fmtNum(r.price, 2)}</span>
+                          {r.chg !== null && r.chg !== undefined && (
+                            <span className={Number(r.chg) >= 0 ? ' ml-2 text-emerald-400' : ' ml-2 text-rose-400'}>
+                              {Number(r.chg) >= 0 ? '+' : ''}{fmtNum(r.chg, 2)}%
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )
+              })}
+            </div>
           )}
         </Card>
         <Card title="Sector performance">

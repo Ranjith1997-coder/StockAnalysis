@@ -1137,7 +1137,12 @@ def report_52_week_high_low(max_items: int = 40, clear_after: bool = False):
     low_objs  = shared.ticker_52_week_low_list
 
     if not high_objs and not low_objs:
-        TELEGRAM_NOTIFICATIONS.send_notification("\U0001F4A5 <b>52W High/Low</b>: None today.", parse_mode="HTML")
+        shared.last_week52_data = {"highs": [], "lows": []}
+        TELEGRAM_NOTIFICATIONS.send_notification(
+            "\U0001F4A5 <b>52W High/Low</b>: None today.", parse_mode="HTML",
+            alert_kind="positional", meta={"section": "week52", "highs": 0, "lows": 0},
+            link={"page": "daily"},
+        )
         logger.info("52W High/Low: None today.")
         return
 
@@ -1185,7 +1190,7 @@ def report_52_week_high_low(max_items: int = 40, clear_after: bool = False):
 
     def build_section(title, icon, stocks, sort_desc=True):
         if not stocks:
-            return f"{icon} <b>{title}</b> (0): None"
+            return f"{icon} <b>{title}</b> (0): None", []
         rows = []
         for s in stocks:
             p, c = price_and_change(s)
@@ -1209,15 +1214,21 @@ def report_52_week_high_low(max_items: int = 40, clear_after: bool = False):
             lines.append(f"  {dot} <b>{r['symbol']}</b>: <code>{price_str:>9}</code>  {chg_str}")
         if extra > 0:
             lines.append(f"  <i>... (+{extra} more)</i>")
-        return "\n".join(lines)
+        return "\n".join(lines), rows
 
+    high_text, high_rows = build_section("52W Highs", "\U0001F4C8", high_objs, sort_desc=True)
+    low_text, low_rows = build_section("52W Lows", "\U0001F4C9", low_objs, sort_desc=False)
     msg = (
         "\U0001F4A5 <b>52-Week High / Low</b>\n\n"
-        + build_section("52W Highs", "\U0001F4C8", high_objs, sort_desc=True) + "\n\n"
-        + build_section("52W Lows", "\U0001F4C9", low_objs, sort_desc=False)
+        + high_text + "\n\n" + low_text
     )
+    shared.last_week52_data = {"highs": high_rows, "lows": low_rows}
 
-    TELEGRAM_NOTIFICATIONS.send_notification(msg, parse_mode="HTML")
+    TELEGRAM_NOTIFICATIONS.send_notification(
+        msg, parse_mode="HTML", alert_kind="positional",
+        meta={"section": "week52", "highs": len(high_rows), "lows": len(low_rows)},
+        link={"page": "daily"},
+    )
     logger.info(msg)
 
     if clear_after:
@@ -1538,7 +1549,10 @@ def positional_analysis():
                 logger.info(msg)
             try:
                 from lib.daily_info import save_daily_info
-                saved = save_daily_info(post_market_outputs or [])
+                saved = save_daily_info(
+                    post_market_outputs or [],
+                    extra_sections={"week52": getattr(shared, "last_week52_data", None) or {}},
+                )
                 logger.info("[post-market] daily info saved for %s (%d sections)",
                             saved.get("date"), len(saved.get("sections") or {}))
                 notify_alert("\U0001F4CA <b>Post-market report ready</b> \U0001F4CA",

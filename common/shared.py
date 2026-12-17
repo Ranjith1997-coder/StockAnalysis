@@ -52,4 +52,5 @@ class AppContext:
 
 app_ctx = AppContext()
 ticker_52_week_high_list = []
+last_week52_data = None
 ticker_52_week_low_list = []

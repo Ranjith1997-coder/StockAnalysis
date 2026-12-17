@@ -98,8 +98,10 @@ def test_daily_info_save_load_and_options(tmp_path):
         {"source": "sector_performance", "rows": 20,
          "analysis": {"top_gainers": [{"name": "IT", "chg": 1.2}], "top_losers": []}},
     ]
-    doc = save_daily_info(outputs, DAY, data_dir=tmp_path)
+    doc = save_daily_info(outputs, DAY, data_dir=tmp_path,
+                          extra_sections={"week52": {"highs": [{"symbol": "TCS", "price": 4100.0, "chg": 1.5}], "lows": []}})
     assert doc["date"] == DAY
+    assert doc["sections"]["week52"]["highs"][0]["symbol"] == "TCS"
     assert doc["sections"]["fii_dii_activity"]["fii_cash_net"] == -1200.0
     assert doc["options_internals"]["NIFTY"]["atm_iv"] == 13.0
     assert doc["market"]["indices"][0]["symbol"] == "NIFTY"

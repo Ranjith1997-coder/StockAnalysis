@@ -98,7 +98,8 @@ def _options_at_close(data_dir: Path, date_str: str) -> dict:
 
 
 def save_daily_info(outputs, date_str: str | None = None,
-                    data_dir: str | Path | None = None) -> dict:
+                    data_dir: str | Path | None = None,
+                    extra_sections: dict | None = None) -> dict:
     """Persist the day's post-market outputs + options internals; returns the document."""
     date_str = date_str or datetime.now(IST).date().isoformat()
     base = Path(data_dir) if data_dir else default_data_dir()
@@ -109,6 +110,10 @@ def save_daily_info(outputs, date_str: str | None = None,
         analysis = item.get("analysis") or {}
         sections[source] = _clean(analysis)
         sources.append({"name": source, "rows": item.get("rows"), "ok": bool(analysis)})
+    for name, section in (extra_sections or {}).items():
+        if not name:
+            continue
+        sections[str(name)] = _clean(section)
     options = _clean(_options_at_close(base, date_str))
     indices = [
         {"symbol": sym, **{k: vals.get(k) for k in ("spot", "future", "expiry", "dte", "live_pcr", "atm_iv")}}
