@@ -1795,7 +1795,7 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
           </div>
           {isPrimary && (
             <div className="flex overflow-hidden rounded border border-slate-700">
-              {(['stocks', 'timeline', 'activity'] as const).map((v) => (
+              {(kind === 'intraday' ? (['stocks', 'timeline', 'activity'] as const) : (['stocks', 'timeline'] as const)).map((v) => (
                 <button key={v} onClick={() => setView(v)}
                   className={`px-2 py-1 text-xs ${view === v ? 'bg-slate-700 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
                   {v === 'stocks' ? 'By stock' : v === 'timeline' ? 'Timeline' : 'Activity'}
