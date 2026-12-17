@@ -249,7 +249,8 @@ function PulseMoverTable({ title, side, rows, onPick, rankDelta }: {
   rankDelta: (sym: string, side: 'gainers' | 'losers') => number | 'new' | null
 }) {
   return (
-    <Card title={title}>
+    <div>
+      <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">{title}</div>
       {rows.length === 0 ? <div className="text-sm text-slate-500">No {side} in this snapshot.</div> : (
         <table className="w-full text-sm">
           <thead className="text-left text-xs uppercase text-slate-500">
@@ -271,7 +272,7 @@ function PulseMoverTable({ title, side, rows, onPick, rankDelta }: {
                   </td>
                   <td className="text-right font-mono">{fmtNum(m.ltp, 2)}</td>
                   <td className={`text-right font-mono ${chg >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{chg >= 0 ? '+' : ''}{fmtNum(chg, 2)}%</td>
-                  <td className="w-16 pl-2">
+                  <td className="w-24 pl-2">
                     <div className="h-1.5 rounded bg-slate-800"><div className={`h-1.5 rounded ${chg >= 0 ? 'bg-emerald-500' : 'bg-rose-500'}`} style={{ width: `${width}%` }} /></div>
                   </td>
                 </tr>
@@ -280,7 +281,7 @@ function PulseMoverTable({ title, side, rows, onPick, rankDelta }: {
           </tbody>
         </table>
       )}
-    </Card>
+    </div>
   )
 }
 
@@ -423,68 +424,75 @@ function OverviewPage({ snapshot, onOpenMarket }: {
         )}
       </Card>
 
-      <div className="grid gap-4 xl:grid-cols-3">
-        <PulseMoverTable title="Top 5 gainers" side="gainers" rows={gainers}
-          onPick={pickMover} rankDelta={rankDelta} />
-        <PulseMoverTable title="Bottom 5 losers" side="losers" rows={losers}
-          onPick={pickMover} rankDelta={rankDelta} />
-        <Card title="World markets & commodities" right={
-          liveGlobal ? (
-            <span className={`text-[11px] ${liveGlobal.stale ? 'text-amber-300' : 'text-slate-500'}`}>
-              {liveGlobal.stale ? 'stale' : 'live'} · updated {fmtAge(liveGlobal.age_s as number | null)}
-            </span>
-          ) : null
-        }>
-          {!liveGlobal ? <div className="text-sm text-slate-500">Loading world markets…</div> : (
-            (() => {
-              const groups = (liveGlobal.groups as Record<string, Json> | undefined) ?? {}
-              const order = ['USA', 'Europe', 'Asia', 'Rates & Dollar', 'Commodities', 'FX', 'Crypto'] as const
-              const hasAny = order.some((name) => (((groups[name]?.rows as Json[] | undefined) ?? []).length > 0))
-              if (!hasAny) return <div className="text-sm text-slate-500">Waiting for live quotes…</div>
-              return order.map((name) => {
-                const grp = groups[name]
-                const rows = (grp?.rows as Json[] | undefined) ?? []
-                if (!grp || rows.length === 0) return null
-                return (
-                  <div key={name} className="mb-2">
-                    <div className="mb-1 flex items-center justify-between text-[11px] uppercase tracking-wide text-slate-500">
-                      <span>{name}</span>
-                      <span className="flex items-center gap-1.5">
-                        {grp.local_time ? <span className="normal-case text-slate-500">{String(grp.local_time)}</span> : null}
-                        <Pill className={grp.open ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-slate-600/20 text-slate-400 ring-slate-600/40'}>
-                          {grp.open ? 'Open' : 'Closed'}
-                        </Pill>
-                      </span>
+      <Card title="Top movers">
+        <div className="grid gap-6 lg:grid-cols-2">
+          <PulseMoverTable title="Top 5 gainers" side="gainers" rows={gainers}
+            onPick={pickMover} rankDelta={rankDelta} />
+          <PulseMoverTable title="Bottom 5 losers" side="losers" rows={losers}
+            onPick={pickMover} rankDelta={rankDelta} />
+        </div>
+      </Card>
+
+      <Card title="World markets & commodities" right={
+        liveGlobal ? (
+          <span className={`text-[11px] ${liveGlobal.stale ? 'text-amber-300' : 'text-slate-500'}`}>
+            {liveGlobal.stale ? 'stale' : 'live'} · updated {fmtAge(liveGlobal.age_s as number | null)}
+          </span>
+        ) : null
+      }>
+        {!liveGlobal ? <div className="text-sm text-slate-500">Loading world markets…</div> : (
+          (() => {
+            const groups = (liveGlobal.groups as Record<string, Json> | undefined) ?? {}
+            const order = ['USA', 'Europe', 'Asia', 'Rates & Dollar', 'Commodities', 'FX', 'Crypto'] as const
+            const hasAny = order.some((name) => (((groups[name]?.rows as Json[] | undefined) ?? []).length > 0))
+            if (!hasAny) return <div className="text-sm text-slate-500">Waiting for live quotes…</div>
+            return (
+              <div className="columns-1 gap-x-6 md:columns-2 xl:columns-4">
+                {order.map((name) => {
+                  const grp = groups[name]
+                  const rows = (grp?.rows as Json[] | undefined) ?? []
+                  if (!grp || rows.length === 0) return null
+                  return (
+                    <div key={name} className="mb-4 break-inside-avoid">
+                      <div className="mb-1 flex items-center justify-between text-[11px] uppercase tracking-wide text-slate-500">
+                        <span>{name}</span>
+                        <span className="flex items-center gap-1.5">
+                          {grp.local_time ? <span className="normal-case text-slate-500">{String(grp.local_time)}</span> : null}
+                          <Pill className={grp.open ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-slate-600/20 text-slate-400 ring-slate-600/40'}>
+                            {grp.open ? 'Open' : 'Closed'}
+                          </Pill>
+                        </span>
+                      </div>
+                      {rows.map((r: Json) => {
+                        const isYield = r.kind === 'yield'
+                        const c = r.chg_pct === null || r.chg_pct === undefined ? null : Number(r.chg_pct)
+                        const bp = r.chg_bp === null || r.chg_bp === undefined ? null : Number(r.chg_bp)
+                        const change = isYield ? bp : c
+                        return (
+                          <div key={String(r.symbol)} className="flex justify-between border-t border-slate-800/60 py-0.5 text-xs">
+                            <span className="flex items-center gap-1.5 text-slate-300">
+                              <span className={`h-1.5 w-1.5 rounded-full ${r.open ? 'bg-emerald-400' : 'bg-slate-600'}`} title={r.open ? 'Open' : 'Closed'} />
+                              {String(r.symbol)}
+                            </span>
+                            <span>
+                              <span className="font-mono text-slate-200">{fmtNum(r.price, 2)}{isYield ? '%' : ''}</span>
+                              {change !== null && (
+                                <span className={change >= 0 ? ' ml-2 text-emerald-400' : ' ml-2 text-rose-400'}>
+                                  {change >= 0 ? '+' : ''}{isYield ? `${fmtNum(change, 1)} bp` : `${fmtNum(change, 2)}%`}
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                        )
+                      })}
                     </div>
-                    {rows.map((r: Json) => {
-                      const isYield = r.kind === 'yield'
-                      const c = r.chg_pct === null || r.chg_pct === undefined ? null : Number(r.chg_pct)
-                      const bp = r.chg_bp === null || r.chg_bp === undefined ? null : Number(r.chg_bp)
-                      const change = isYield ? bp : c
-                      return (
-                        <div key={String(r.symbol)} className="flex justify-between border-t border-slate-800/60 py-0.5 text-xs">
-                          <span className="flex items-center gap-1.5 text-slate-300">
-                            <span className={`h-1.5 w-1.5 rounded-full ${r.open ? 'bg-emerald-400' : 'bg-slate-600'}`} title={r.open ? 'Open' : 'Closed'} />
-                            {String(r.symbol)}
-                          </span>
-                          <span>
-                            <span className="font-mono text-slate-200">{fmtNum(r.price, 2)}{isYield ? '%' : ''}</span>
-                            {change !== null && (
-                              <span className={change >= 0 ? ' ml-2 text-emerald-400' : ' ml-2 text-rose-400'}>
-                                {change >= 0 ? '+' : ''}{isYield ? `${fmtNum(change, 1)} bp` : `${fmtNum(change, 2)}%`}
-                              </span>
-                            )}
-                          </span>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )
-              })
-            })()
-          )}
-        </Card>
-      </div>
+                  )
+                })}
+              </div>
+            )
+          })()
+        )}
+      </Card>
 
       {pulseStock && (
         <Card title={`${String(pulseStock.symbol)} — mover history (${String(pulseStock.side)})`} right={
