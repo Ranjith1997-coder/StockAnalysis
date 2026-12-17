@@ -717,7 +717,16 @@ class ZerodhaTickerManager:
         registry = getattr(self, "token_registry", None)
         if registry is not None:
             futures_tokens = registry.get_all_tokens_of_type(TokenType.FUTURE)
-        all_base_tokens = equity_tokens + index_tokens + futures_tokens
+        from common.token_registry import cap_subscription
+        all_base_tokens, dropped_base = cap_subscription(
+            index_tokens + equity_tokens + futures_tokens, label="WS1 base",
+        )
+        if dropped_base:
+            logger.error(
+                "WS1 base subscription over budget — dropped %d futures tokens "
+                "(registered futures=%d). Fix registration; see docs/ws-capacity-design.md",
+                len(dropped_base), len(futures_tokens),
+            )
 
         self.start_tick_processor()
 

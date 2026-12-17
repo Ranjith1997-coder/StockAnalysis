@@ -408,8 +408,9 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
 
     strike_gap = fetch_strike_gap(symbol, redis, expiry)
     atm_strike = fetch_atm_strike(symbol, redis)
+    spot_value = fetch_spot(symbol, redis) or atm_strike or 0.0
     if details is not None:
-        details["spot"] = fetch_spot(symbol, redis) or atm_strike
+        details["spot"] = spot_value
         details["chain_expiry"] = live_expiry
         details["expiry"] = expiry
 
@@ -698,6 +699,7 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         max_loss_per_lot=ml_per_lot,
         r_multiple=r_multiple,
         risk_flag=risk_flag,
+        entry_spot=float(spot_value or 0.0),
     )
 
     # Last line of defence: a defined-risk structure can never collect more

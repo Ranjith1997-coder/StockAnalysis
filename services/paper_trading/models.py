@@ -237,6 +237,7 @@ class PaperPosition:
     settlement_source: str = ""         # "OFFICIAL_CLOSE" | "LAST_TICK" | ""
     settlement_value: float = 0.0
     settlement_charges: float = 0.0     # exercise STT on ITM long legs
+    entry_spot: float = 0.0             # index spot at entry (decision attribution)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))

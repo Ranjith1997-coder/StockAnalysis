@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from datetime import datetime
 from typing import Optional
 
 from lib.logging_util import get_logger
@@ -34,6 +33,17 @@ CREATE TABLE IF NOT EXISTS trades (
     entry_ts       REAL,
     exit_ts        REAL,
     legs_json      TEXT,
+    risk_unit        REAL,
+    max_loss_per_lot REAL,
+    r_multiple       REAL,
+    risk_flag        TEXT,
+    mark_policy      TEXT,
+    trigger_reason   TEXT,
+    trigger_streak   INTEGER,
+    settlement_source  TEXT,
+    settlement_value   REAL,
+    settlement_charges REAL,
+    entry_spot         REAL,
     created_at     TEXT DEFAULT (datetime('now'))
 );
 
@@ -41,6 +51,29 @@ CREATE INDEX IF NOT EXISTS idx_trades_symbol  ON trades(symbol);
 CREATE INDEX IF NOT EXISTS idx_trades_exit_ts ON trades(exit_ts);
 CREATE INDEX IF NOT EXISTS idx_trades_date    ON trades(created_at);
 """
+
+
+# Columns added in Phase 0 (PR8/PR11). ALTER TABLE keeps older ledgers readable.
+_EXTRA_COLUMNS = (
+    ("risk_unit", "REAL"),
+    ("max_loss_per_lot", "REAL"),
+    ("r_multiple", "REAL"),
+    ("risk_flag", "TEXT"),
+    ("mark_policy", "TEXT"),
+    ("trigger_reason", "TEXT"),
+    ("trigger_streak", "INTEGER"),
+    ("settlement_source", "TEXT"),
+    ("settlement_value", "REAL"),
+    ("settlement_charges", "REAL"),
+    ("entry_spot", "REAL"),
+)
+
+
+def _ensure_columns(conn: sqlite3.Connection) -> None:
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(trades)")}
+    for name, ddl in _EXTRA_COLUMNS:
+        if name not in existing:
+            conn.execute(f"ALTER TABLE trades ADD COLUMN {name} {ddl}")
 
 
 def _get_path() -> str:
@@ -60,6 +93,7 @@ def init_db() -> None:
     conn = _connect()
     try:
         conn.executescript(_SCHEMA)
+        _ensure_columns(conn)
         conn.commit()
     finally:
         conn.close()
@@ -79,15 +113,21 @@ def insert_trade(position) -> None:
                 "lots": leg.lots,
                 "entry_premium": leg.entry_premium,
                 "current_premium": leg.current_premium,
+                "current_source": getattr(leg, "current_source", None),
+                "last_mark_ts": getattr(leg, "last_mark_ts", None),
             }
             for leg in position.legs
         ])
+        _ensure_columns(conn)
         conn.execute(
             """INSERT OR REPLACE INTO trades
                (position_id, symbol, strategy, direction, mode,
                 entry_credit, margin_blocked, exit_premium, pnl, exit_reason,
-                signal_source, signal_score, entry_ts, exit_ts, legs_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                signal_source, signal_score, entry_ts, exit_ts, legs_json,
+                risk_unit, max_loss_per_lot, r_multiple, risk_flag, mark_policy,
+                trigger_reason, trigger_streak, settlement_source,
+                settlement_value, settlement_charges, entry_spot)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 position.position_id,
                 position.symbol,
@@ -104,6 +144,17 @@ def insert_trade(position) -> None:
                 position.entry_timestamp,
                 position.exit_timestamp,
                 legs_json,
+                getattr(position, "risk_unit", 0.0),
+                getattr(position, "max_loss_per_lot", 0.0),
+                getattr(position, "r_multiple", 0.0),
+                getattr(position, "risk_flag", ""),
+                getattr(position, "mark_policy", ""),
+                getattr(position, "trigger_reason", ""),
+                getattr(position, "trigger_streak", 0),
+                getattr(position, "settlement_source", ""),
+                getattr(position, "settlement_value", 0.0),
+                getattr(position, "settlement_charges", 0.0),
+                getattr(position, "entry_spot", 0.0),
             ),
         )
         conn.commit()

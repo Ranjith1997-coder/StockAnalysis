@@ -30,6 +30,32 @@ WS_MODE_QUOTE = "quote"
 # Keep headroom and evict the farthest non-CORE strikes instead of letting the
 # whole subscribe call fail (which silently stops the chain following spot).
 WS_MAX_OPTION_SUBSCRIPTIONS = 480
+
+
+def cap_subscription(tokens, limit: int = WS_MAX_OPTION_SUBSCRIPTIONS,
+                     label: str = "ws") -> tuple[list[int], list[int]]:
+    """Return (kept, dropped) so one WS never exceeds the broker cap.
+
+    Input order is the priority order (callers pass indices first, then
+    equities, then futures). Keeps the first ``limit`` unique tokens and logs
+    an ERROR when the tail is dropped: an overflow otherwise surfaces only as
+    a Kite error on reconnect (2026-12-17: 630 tokens > 500).
+    """
+    seen: set[int] = set()
+    unique: list[int] = []
+    for tok in tokens:
+        value = int(tok)
+        if value not in seen:
+            seen.add(value)
+            unique.append(value)
+    kept, dropped = unique[:limit], unique[limit:]
+    if dropped:
+        logger.error(
+            "[ws-capacity] %s: %d tokens exceed budget %d — dropping %d tail token(s); "
+            "see docs/ws-capacity-design.md",
+            label, len(unique), limit, len(dropped),
+        )
+    return kept, dropped
 WS_MODE_LTP = "ltp"
 
 # MODE_FULL (184 bytes) = OI + Volume + Depth (5 levels)

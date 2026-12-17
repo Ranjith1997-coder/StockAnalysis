@@ -23,11 +23,21 @@ if [ ${#ITEMS[@]} -eq 0 ]; then
   exit 0
 fi
 
+case "$TARGET" in
+  *:*) REMOTE=1 ;;
+  *)   REMOTE=0 ;;
+esac
+
 STAMP="$(date '+%Y-%m-%d %H:%M:%S %Z')"
 for item in "${ITEMS[@]}"; do
   rel="${item#"$ROOT"/}"
   dest="$TARGET/$rel"
-  mkdir -p "$(dirname "$dest")"
-  rsync -a --checksum "$item" "$(dirname "$dest")/"
+  if [ "$REMOTE" = "1" ]; then
+    # rsync >= 3.2 creates missing remote parents itself
+    rsync -a --checksum --mkpath "$item" "$(dirname "$dest")/"
+  else
+    mkdir -p "$(dirname "$dest")"
+    rsync -a --checksum "$item" "$(dirname "$dest")/"
+  fi
 done
 echo "[backup] $STAMP copied ${#ITEMS[@]} item(s) to $TARGET"
