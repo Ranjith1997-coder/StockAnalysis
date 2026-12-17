@@ -203,6 +203,17 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-17 — **Overview Market Pulse implemented (O1–O3)**:
+  `lib/pulse.py` (data/pulse.db snapshots + data:pulse:latest + pulse:new);
+  orchestrator `_build_pulse_snapshot` records every intraday 5-min cycle
+  (indices with expiry/dte/dq, top/bottom 5 with ltp/chg, breadth,
+  commodities, global by region, paper) and EOD; the 4 routine 5-min alerts
+  are no longer sent; APIs `/api/v1/pulse/latest|day|snapshots/{id}` +
+  `pulse_meta` in overview; Overview page rebuilt around Market Pulse (hero
+  scrubber Live/◀▶/cycle select/date, merged index tiles with sparklines+DQ,
+  breadth bar, Top 5 / Bottom 5 with rank-change & mover drawer, World+FX &
+  Commodities card, compact services pills), Latest decisions and Data & Ops
+  cards removed from Overview. Tests `test_pulse.py` (2).
 - 2026-12-17 — **Alert-text cleanup (phase 1 + safe phase-2 wins)**:
   removed dead `common.scoring.format_score_message` (+ tests); extracted
   `lib/notification/text.py` (`sanitize_html`, `html_to_discord`) and replaced

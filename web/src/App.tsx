@@ -243,124 +243,322 @@ function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
   )
 }
 
-function OverviewPage({ snapshot }: { snapshot: Json | null }) {
+function PulseMoverTable({ title, side, rows, onPick, rankDelta }: {
+  title: string; side: 'gainers' | 'losers'; rows: Json[]
+  onPick: (sym: string, side: 'gainers' | 'losers') => void
+  rankDelta: (sym: string, side: 'gainers' | 'losers') => number | 'new' | null
+}) {
+  return (
+    <Card title={title}>
+      {rows.length === 0 ? <div className="text-sm text-slate-500">No {side} in this snapshot.</div> : (
+        <table className="w-full text-sm">
+          <thead className="text-left text-xs uppercase text-slate-500">
+            <tr><th className="py-1">#</th><th>Symbol</th><th className="text-right">LTP</th><th className="text-right">Chg %</th><th></th></tr>
+          </thead>
+          <tbody>
+            {rows.map((m: Json, i: number) => {
+              const chg = Number(m.chg_pct ?? 0)
+              const delta = rankDelta(String(m.symbol), side)
+              const width = Math.min(100, Math.abs(chg) * 12)
+              return (
+                <tr key={String(m.symbol)} className="cursor-pointer border-t border-slate-800/60 hover:bg-slate-800/30"
+                  onClick={() => onPick(String(m.symbol), side)}>
+                  <td className="py-1 text-slate-500">{i + 1}</td>
+                  <td className="font-medium text-slate-100">
+                    {String(m.symbol)}
+                    {delta === 'new' ? <span className="ml-1 text-[10px] text-sky-400">new</span> :
+                      delta !== null && delta !== 0 ? <span className={`ml-1 text-[10px] ${delta > 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{delta > 0 ? '▲' : '▼'}{Math.abs(delta)}</span> : null}
+                  </td>
+                  <td className="text-right font-mono">{fmtNum(m.ltp, 2)}</td>
+                  <td className={`text-right font-mono ${chg >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{chg >= 0 ? '+' : ''}{fmtNum(chg, 2)}%</td>
+                  <td className="w-16 pl-2">
+                    <div className="h-1.5 rounded bg-slate-800"><div className={`h-1.5 rounded ${chg >= 0 ? 'bg-emerald-500' : 'bg-rose-500'}`} style={{ width: `${width}%` }} /></div>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      )}
+    </Card>
+  )
+}
+
+function OverviewPage({ snapshot, onOpenMarket }: {
+  snapshot: Json | null; onOpenMarket: (symbol: string) => void
+}) {
   const o = snapshot?.overview
+  const pulseMeta = (o?.pulse_meta as Json | null | undefined) ?? null
+  const latestId = pulseMeta?.latest_id
+  const today = todayIst()
+  const [pulseDate, setPulseDate] = useState<string>((pulseMeta?.date as string | undefined) || today)
+  const [dayData, setDayData] = useState<Json | null>(null)
+  const [cycleIdx, setCycleIdx] = useState<number | null>(null)
+  const [followLive, setFollowLive] = useState(true)
+  const [pulseStock, setPulseStock] = useState<Json | null>(null)
+
+  useEffect(() => {
+    const metaDate = pulseMeta?.date as string | undefined
+    if (pulseDate === today && metaDate && metaDate !== pulseDate && latestId !== undefined) {
+      setPulseDate(metaDate)
+      return
+    }
+    let ignore = false
+    api<Json>(`/api/v1/pulse/day?date=${encodeURIComponent(pulseDate)}`)
+      .then((d) => { if (!ignore) { setDayData(d); if (followLive) setCycleIdx(null) } })
+      .catch(() => { if (!ignore) setDayData(null) })
+    return () => { ignore = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [latestId, pulseDate])
+
+  const snaps = useMemo(() => ((dayData?.snapshots as Json[] | undefined) ?? []), [dayData])
+  const lastIdx = snaps.length - 1
+  const selIdx = cycleIdx === null || cycleIdx > lastIdx ? lastIdx : Math.max(0, cycleIdx)
+  const current = selIdx >= 0 ? snaps[selIdx] : null
+  const prevSnap = selIdx > 0 ? snaps[selIdx - 1] : null
+
+  function step(delta: number) {
+    if (snaps.length === 0) return
+    setFollowLive(false)
+    setCycleIdx(Math.max(0, Math.min(lastIdx, selIdx + delta)))
+  }
+  function goLive() { setFollowLive(true); setCycleIdx(null) }
+  function selectCycle(idx: number) {
+    if (idx >= lastIdx) { goLive(); return }
+    setFollowLive(false); setCycleIdx(idx)
+  }
+  function indexSeries(symbol: string): number[] {
+    const out: number[] = []
+    for (const snap of snaps) {
+      const hit = ((snap.indices as Json[] | undefined) ?? []).find((i: Json) => i.symbol === symbol)
+      if (hit && typeof hit.ltp === 'number') out.push(hit.ltp)
+    }
+    return out
+  }
+  function rankDelta(sym: string, side: 'gainers' | 'losers'): number | 'new' | null {
+    if (!prevSnap) return null
+    const prevList = ((prevSnap[side] as Json[] | undefined) ?? []).map((m: Json) => String(m.symbol))
+    const nowList = ((current?.[side] as Json[] | undefined) ?? []).map((m: Json) => String(m.symbol))
+    const prevIdx = prevList.indexOf(sym)
+    if (prevIdx < 0) return 'new'
+    return prevIdx - nowList.indexOf(sym)
+  }
+  function pickMover(sym: string, side: 'gainers' | 'losers') {
+    const series: number[] = []
+    for (const snap of snaps) {
+      const hit = ((snap[side] as Json[] | undefined) ?? []).find((m: Json) => m.symbol === sym)
+      if (hit && typeof hit.chg_pct === 'number') series.push(hit.chg_pct)
+    }
+    const latest = current ? ((current[side] as Json[] | undefined) ?? []).find((m: Json) => m.symbol === sym) ?? null : null
+    setPulseStock({ symbol: sym, series, latest, side })
+  }
+
   if (!o) return <div className="text-sm text-slate-400">Loading overview…</div>
   const account = o.account ?? {}
   const positions: Json[] = snapshot?.positions?.positions ?? []
   const services: Json[] = o.services ?? []
-  const ops = o.ops ?? {}
+  const gainers = (current?.gainers as Json[] | undefined) ?? []
+  const losers = (current?.losers as Json[] | undefined) ?? []
+  const breadth = (current?.breadth as Json | undefined) ?? null
+  const global = (current?.global as Record<string, Json[]> | undefined) ?? {}
+  const commodities = (current?.commodities as Json[] | undefined) ?? []
+  const adv = Number(breadth?.advances ?? 0), dec = Number(breadth?.declines ?? 0), unc = Number(breadth?.unchanged ?? 0)
+  const breadthTotal = Math.max(1, adv + dec + unc)
+
   return (
-    <div className="grid gap-4 lg:grid-cols-3">
-      <Card title="Market / data quality" className="lg:col-span-2">
-        <table className="w-full text-sm">
-          <thead className="text-left text-xs uppercase text-slate-500">
-            <tr><th className="py-1">Index</th><th>Spot</th><th>Expiry</th><th>DTE</th><th>ATM IV</th><th>PCR</th><th>Keyed legs</th><th>Agg age</th><th>DQ</th></tr>
-          </thead>
-          <tbody>
-            {(o.indices ?? []).map((idx: Json) => (
-              <tr key={idx.symbol} className="border-t border-slate-800/60">
-                <td className="py-1.5 font-medium">{idx.symbol}</td>
-                <td>{fmtNum(idx.spot, 2)}</td>
-                <td>{idx.expiry || '—'}</td>
-                <td>{idx.dte_business ?? '—'}</td>
-                <td>{fmtNum(idx.atm_iv, 2)}</td>
-                <td>{fmtNum(idx.live_pcr, 3)}</td>
-                <td>{idx.keyed_fields ?? 0}</td>
-                <td>{fmtAge(idx.agg_age_s)}</td>
-                <td><Pill className={dqTone(idx.dq)}>{idx.dq}</Pill></td>
-              </tr>
+    <div className="space-y-4">
+      <Card title="Market Pulse" right={
+        <div className="flex flex-wrap items-center gap-1 text-xs">
+          <button onClick={() => step(-1)} disabled={snaps.length === 0 || selIdx <= 0}
+            className="rounded border border-slate-700 px-2 py-0.5 hover:bg-slate-800 disabled:opacity-30">◀</button>
+          <select value={snaps.length ? selIdx : -1} disabled={snaps.length === 0}
+            onChange={(e) => selectCycle(Number(e.target.value))}
+            className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5">
+            {snaps.length === 0 ? <option value={-1}>no snapshots</option> : snaps.map((snap: Json, i: number) => (
+              <option key={String(snap.id)} value={i}>{String(snap.ts).slice(11, 16)} (c{String(snap.cycle)})</option>
             ))}
-          </tbody>
-        </table>
-      </Card>
-
-      <Card title="Paper account">
-        <div className="grid grid-cols-2 gap-3 text-sm">
-          <div><div className="text-xs text-slate-500">Capital</div><div>{fmtInr(account.capital)}</div></div>
-          <div><div className="text-xs text-slate-500">Realized P&L</div>
-            <div className={(account.realized_pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(account.realized_pnl, 2)}</div></div>
-          <div><div className="text-xs text-slate-500">Unrealized P&L</div>
-            <div className={(account.unrealized_pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(account.unrealized_pnl, 2)}</div></div>
-          <div><div className="text-xs text-slate-500">Open positions</div><div>{account.open_positions ?? positions.length}</div></div>
-          <div><div className="text-xs text-slate-500">Open R at risk</div><div>{fmtNum(account.open_r_used, 2)} R</div></div>
-          <div><div className="text-xs text-slate-500">Margin used</div><div>{fmtInr(account.margin_used)}</div></div>
+          </select>
+          <button onClick={() => step(1)} disabled={snaps.length === 0 || selIdx >= lastIdx}
+            className="rounded border border-slate-700 px-2 py-0.5 hover:bg-slate-800 disabled:opacity-30">▶</button>
+          {!followLive && snaps.length > 0 && (
+            <button onClick={goLive} className="rounded border border-sky-600 px-2 py-0.5 text-sky-200 hover:bg-sky-950/40">
+              Live ({String(snaps[lastIdx]?.ts).slice(11, 16)})
+            </button>
+          )}
+          {followLive && snaps.length > 0 && <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">LIVE</Pill>}
+          <input type="date" value={pulseDate}
+            onChange={(e) => { setFollowLive(true); setCycleIdx(null); setPulseStock(null); setPulseDate(e.target.value) }}
+            className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5" />
+          {current && <span className="text-slate-500">{fmtAge(Math.max(0, (Date.now() - new Date(String(current.ts)).getTime()) / 1000))}</span>}
         </div>
-      </Card>
-
-      <Card title={`Open positions (${positions.length})`} className="lg:col-span-2">
-        {positions.length === 0 ? <div className="text-sm text-slate-500">No open positions.</div> : (
-          <table className="w-full text-sm">
-            <thead className="text-left text-xs uppercase text-slate-500">
-              <tr><th className="py-1">Symbol</th><th>Strategy</th><th>Expiry</th><th>Credit</th><th>Est. P&L</th><th>R</th><th>Mark</th><th>Chain</th></tr>
-            </thead>
-            <tbody>
-              {positions.map((p: Json) => (
-                <tr key={p.position_id} className="border-t border-slate-800/60">
-                  <td className="py-1.5 font-medium">{p.symbol}</td>
-                  <td>{p.strategy}</td>
-                  <td>{p.expiry}</td>
-                  <td>{fmtInr(p.entry_credit, 2)}</td>
-                  <td className={(p.unrealized_est ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(p.unrealized_est, 2)}</td>
-                  <td>{fmtNum(p.r_multiple, 2)}</td>
-                  <td>{p.mark_policy || '—'}</td>
-                  <td>{p.chain_matches ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">ok</Pill>
-                    : <Pill className="bg-rose-500/15 text-rose-300 ring-rose-500/30">mismatch</Pill>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      }>
+        {(o.indices ?? []).length === 0 && <div className="text-sm text-slate-500">No index data.</div>}
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {(o.indices ?? []).map((idx: Json) => {
+            const p = current ? ((current.indices as Json[] | undefined) ?? []).find((x: Json) => x.symbol === idx.symbol) : null
+            const ltp = p?.ltp ?? idx.spot
+            const chg = p?.chg_pct ?? idx.change_pct
+            const series = indexSeries(String(idx.symbol))
+            const chgNum = chg === null || chg === undefined ? null : Number(chg)
+            return (
+              <button key={String(idx.symbol)} onClick={() => onOpenMarket(String(idx.symbol))}
+                className="rounded border border-slate-800 bg-slate-950/50 p-3 text-left hover:border-slate-600">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-semibold text-slate-100">{String(idx.symbol)}</span>
+                  <Pill className={dqTone(String(idx.dq))}>{String(idx.dq)}</Pill>
+                </div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-xl font-semibold">{fmtNum(ltp, 2)}</span>
+                  {chgNum !== null && (
+                    <span className={chgNum >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                      {chgNum >= 0 ? '+' : ''}{fmtNum(chgNum, 2)}%
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1"><Sparkline points={series.length > 1 ? series : []} /></div>
+                <div className="mt-1 text-[11px] text-slate-500">
+                  exp {String(idx.expiry || '—')} · DTE {idx.dte_business ?? '—'} · IV {fmtNum(idx.atm_iv, 1)} · agg {fmtAge(idx.agg_age_s)}
+                </div>
+              </button>
+            )
+          })}
+        </div>
+        {breadth && (
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-slate-400">
+            <span>Breadth</span>
+            <div className="flex h-2 w-64 overflow-hidden rounded bg-slate-800">
+              <div className="bg-emerald-500" style={{ width: `${(adv / breadthTotal) * 100}%` }} />
+              <div className="bg-rose-500" style={{ width: `${(dec / breadthTotal) * 100}%` }} />
+              <div className="bg-slate-600" style={{ width: `${(unc / breadthTotal) * 100}%` }} />
+            </div>
+            <span className="text-emerald-400">Adv {adv}</span>
+            <span className="text-rose-400">Dec {dec}</span>
+            <span className="text-slate-500">Unch {unc}</span>
+          </div>
+        )}
+        {snaps.length === 0 && (
+          <div className="mt-2 text-xs text-slate-500">
+            Pulse snapshots start from the next 5-min intraday cycle — showing live index data as fallback.
+          </div>
         )}
       </Card>
 
-      <Card title="Services">
-        <div className="space-y-1 text-sm">
-          {services.map((s: Json) => (
-            <div key={s.name} className="flex items-center justify-between border-t border-slate-800/60 py-1 first:border-t-0">
-              <span className="text-slate-300">{s.name}</span>
-              <span className="flex items-center gap-2 text-xs">
-                <span className="text-slate-500">{fmtAge(s.age_s)}</span>
-                <Pill className={s.ok ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}>
-                  {s.status}
-                </Pill>
+      <div className="grid gap-4 xl:grid-cols-3">
+        <PulseMoverTable title="Top 5 gainers" side="gainers" rows={gainers}
+          onPick={pickMover} rankDelta={rankDelta} />
+        <PulseMoverTable title="Bottom 5 losers" side="losers" rows={losers}
+          onPick={pickMover} rankDelta={rankDelta} />
+        <Card title="World markets & commodities">
+          {(['USA', 'Europe', 'Asia'] as const).map((region) => {
+            const rows = global[region] ?? []
+            if (rows.length === 0) return null
+            return (
+              <div key={region} className="mb-2">
+                <div className="mb-1 text-[11px] uppercase tracking-wide text-slate-500">{region}</div>
+                {rows.map((r: Json) => {
+                  const c = r.chg_pct === null || r.chg_pct === undefined ? null : Number(r.chg_pct)
+                  return (
+                    <div key={String(r.symbol)} className="flex justify-between border-t border-slate-800/60 py-0.5 text-xs">
+                      <span className="text-slate-300">{String(r.symbol)}</span>
+                      <span><span className="font-mono text-slate-200">{fmtNum(r.price, 2)}</span>
+                        {c !== null && <span className={c >= 0 ? ' ml-2 text-emerald-400' : ' ml-2 text-rose-400'}>{c >= 0 ? '+' : ''}{fmtNum(c, 2)}%</span>}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            )
+          })}
+          {commodities.length > 0 && (
+            <div className="mt-2">
+              <div className="mb-1 text-[11px] uppercase tracking-wide text-slate-500">Commodities &amp; FX</div>
+              {commodities.map((r: Json) => {
+                const c = r.chg_pct === null || r.chg_pct === undefined ? null : Number(r.chg_pct)
+                return (
+                  <div key={String(r.symbol)} className="flex justify-between border-t border-slate-800/60 py-0.5 text-xs">
+                    <span className="text-slate-300">{String(r.symbol)}</span>
+                    <span><span className="font-mono text-slate-200">{fmtNum(r.price, 2)}</span>
+                      {c !== null && <span className={c >= 0 ? ' ml-2 text-emerald-400' : ' ml-2 text-rose-400'}>{c >= 0 ? '+' : ''}{fmtNum(c, 2)}%</span>}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+          {Object.keys(global).length === 0 && commodities.length === 0 && (
+            <div className="text-sm text-slate-500">No world/commodity data in this snapshot.</div>
+          )}
+        </Card>
+      </div>
+
+      {pulseStock && (
+        <Card title={`${String(pulseStock.symbol)} — mover history (${String(pulseStock.side)})`} right={
+          <button onClick={() => setPulseStock(null)} className="rounded border border-slate-700 px-2 py-0.5 text-xs hover:bg-slate-800">Close</button>
+        }>
+          <div className="flex flex-wrap items-center gap-6 text-sm">
+            <div>
+              <span className="text-2xl font-semibold">{fmtNum((pulseStock.latest as Json | undefined)?.ltp, 2)}</span>
+              <span className={`ml-2 ${Number((pulseStock.latest as Json | undefined)?.chg_pct) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {Number((pulseStock.latest as Json | undefined)?.chg_pct) >= 0 ? '+' : ''}{fmtNum((pulseStock.latest as Json | undefined)?.chg_pct, 2)}%
               </span>
             </div>
+            <div className="w-48">
+              <div className="mb-1 text-[11px] text-slate-500">% change across day's snapshots</div>
+              <Sparkline points={((pulseStock.series as number[] | undefined) ?? [])} />
+            </div>
+            <div className="text-xs text-slate-500">appeared in {((pulseStock.series as number[] | undefined) ?? []).length} snapshot(s)</div>
+          </div>
+        </Card>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card title="Paper account">
+          <div className="grid grid-cols-2 gap-3 text-sm">
+            <div><div className="text-xs text-slate-500">Capital</div><div>{fmtInr(account.capital)}</div></div>
+            <div><div className="text-xs text-slate-500">Realized P&L</div>
+              <div className={(account.realized_pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(account.realized_pnl, 2)}</div></div>
+            <div><div className="text-xs text-slate-500">Unrealized P&L</div>
+              <div className={(account.unrealized_pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(account.unrealized_pnl, 2)}</div></div>
+            <div><div className="text-xs text-slate-500">Open positions</div><div>{account.open_positions ?? positions.length}</div></div>
+            <div><div className="text-xs text-slate-500">Open R at risk</div><div>{fmtNum(account.open_r_used, 2)} R</div></div>
+            <div><div className="text-xs text-slate-500">Margin used</div><div>{fmtInr(account.margin_used)}</div></div>
+          </div>
+        </Card>
+
+        <Card title={`Open positions (${positions.length})`} className="lg:col-span-2">
+          {positions.length === 0 ? <div className="text-sm text-slate-500">No open positions.</div> : (
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs uppercase text-slate-500">
+                <tr><th className="py-1">Symbol</th><th>Strategy</th><th>Expiry</th><th>Credit</th><th>Est. P&L</th><th>R</th><th>Mark</th><th>Chain</th></tr>
+              </thead>
+              <tbody>
+                {positions.map((p: Json) => (
+                  <tr key={String(p.position_id)} className="border-t border-slate-800/60">
+                    <td className="py-1.5 font-medium">{String(p.symbol)}</td>
+                    <td>{String(p.strategy)}</td>
+                    <td>{String(p.expiry)}</td>
+                    <td>{fmtInr(p.entry_credit, 2)}</td>
+                    <td className={(p.unrealized_est ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(p.unrealized_est, 2)}</td>
+                    <td>{fmtNum(p.r_multiple, 2)}</td>
+                    <td>{String(p.mark_policy || '—')}</td>
+                    <td>{p.chain_matches ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">ok</Pill>
+                      : <Pill className="bg-rose-500/15 text-rose-300 ring-rose-500/30">mismatch</Pill>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </Card>
+      </div>
+
+      <Card title={`Services (${services.filter((s: Json) => s.ok).length}/${services.length} healthy)`}>
+        <div className="flex flex-wrap gap-2">
+          {services.map((s: Json) => (
+            <Pill key={String(s.name)}
+              className={s.ok ? 'bg-emerald-500/10 text-emerald-300 ring-emerald-500/25' : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}>
+              {String(s.name)} · {fmtAge(s.age_s as number | null)}
+            </Pill>
           ))}
-        </div>
-      </Card>
-
-      <Card title="Latest decisions" className="lg:col-span-2">
-        {(o.alerts ?? []).length === 0 ? <div className="text-sm text-slate-500">No decisions recorded today.</div> : (
-          <table className="w-full text-sm">
-            <thead className="text-left text-xs uppercase text-slate-500">
-              <tr><th className="py-1">Time</th><th>Symbol</th><th>Strategy</th><th>Action</th><th>Reason</th><th>Lots</th></tr>
-            </thead>
-            <tbody>
-              {(o.alerts ?? []).map((a: Json, i: number) => (
-                <tr key={i} className="border-t border-slate-800/60">
-                  <td className="py-1 text-slate-400">{fmtIst(a.ts).slice(-8)}</td>
-                  <td>{a.symbol}</td>
-                  <td>{a.strategy}</td>
-                  <td>{a.action}</td>
-                  <td className="text-slate-400">{a.reason || '—'}</td>
-                  <td>{a.lots ?? '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </Card>
-
-      <Card title="Data & ops">
-        <div className="space-y-2 text-sm">
-          <div>Capture today: {ops.capture?.present
-            ? <span>{ops.capture.files} files · {ops.capture.chain_keys} chain keys</span>
-            : <span className="text-slate-500">manifest not written yet</span>}</div>
-          <div>Archive days: {ops.archive?.count ?? 0} {ops.archive?.latest ? `(latest ${ops.archive.latest.day})` : ''}</div>
-          <div>Shadow S-A: {ops.shadow?.present ? `${ops.shadow.rows ?? '?'} rows` : 'not present'}</div>
-          <div>Backup target: {ops.backup_target_configured
-            ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">configured</Pill>
-            : <Pill className="bg-amber-500/15 text-amber-300 ring-amber-500/30">not configured</Pill>}</div>
         </div>
       </Card>
     </div>
@@ -2808,7 +3006,7 @@ export default function App() {
           <Pill className={liveTone}>{connected ? 'live' : 'reconnecting'}</Pill>
         </div>
         <ErrorBanner error={error} />
-        {tab === 'overview' && <OverviewPage snapshot={snapshot} />}
+        {tab === 'overview' && <OverviewPage snapshot={snapshot} onOpenMarket={(sym) => { setMarketSymbol(sym); setTab('market') }} />}
         {tab === 'positions' && <PositionsPage snapshot={snapshot} session={session} onAuthFail={onAuthFail} />}
         {tab === 'market' && <MarketPage onAuthFail={onAuthFail} initialSymbol={marketSymbol} />}
         {tab === 'signals' && <SignalsPage onAuthFail={onAuthFail} />}

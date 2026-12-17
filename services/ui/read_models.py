@@ -35,6 +35,12 @@ from lib.alerts import (
     list_alerts,
 )
 from lib.daily_info import list_daily_dates, load_daily_info
+from lib.pulse import (
+    day_snapshots as pulse_day_snapshots,
+    get_snapshot as pulse_get_snapshot,
+    latest_meta as pulse_latest_meta,
+    latest_snapshot as pulse_latest_snapshot,
+)
 from services.paper_trading.models import (
     ACCOUNT_KEY,
     POSITIONS_OPEN_KEY,
@@ -656,6 +662,7 @@ def get_overview(redis, settings: Settings, now: datetime | None = None) -> dict
         "positions": positions,
         "alerts": alerts,
         "alert_summary": alert_summary,
+        "pulse_meta": pulse_latest_meta(settings.data_dir),
         "entry_gate": entry_gate,
         "ops": ops,
     }
@@ -1090,3 +1097,18 @@ def get_daily(settings: Settings, date_str: str) -> dict | None:
         return None
     doc.setdefault("schema_version", SCHEMA_VERSION)
     return doc
+
+
+def get_pulse_latest(settings: Settings) -> dict:
+    snap = pulse_latest_snapshot(settings.data_dir)
+    return {"schema_version": SCHEMA_VERSION, "present": snap is not None, "snapshot": snap}
+
+
+def get_pulse_day(settings: Settings, date_str: str | None = None) -> dict:
+    day = _validate_day(date_str)
+    snaps = pulse_day_snapshots(settings.data_dir, day)
+    return {"schema_version": SCHEMA_VERSION, "date": day, "count": len(snaps), "snapshots": snaps}
+
+
+def get_pulse_snapshot(settings: Settings, snap_id: int) -> dict | None:
+    return pulse_get_snapshot(settings.data_dir, snap_id)

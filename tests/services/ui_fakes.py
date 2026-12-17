@@ -37,6 +37,10 @@ class FakeRedis:
         self.kv[name] = value
         return True
 
+    def publish(self, channel: str, message: str) -> int:
+        self.streams.append((f"pubsub:{channel}", {"message": message}))
+        return 1
+
     def xadd(self, stream: str, fields: dict, maxlen: int | None = None) -> str:
         self.streams.append((stream, dict(fields)))
         return "1-0"

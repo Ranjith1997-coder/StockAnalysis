@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 # own tests. A literal outside this set is caught by test_static_rules.
 DATA_KEY_PREFIXES = (
     "data:tick:",
+    "data:pulse:",
     "data:options_live:",
     "data:options_agg:",
     "data:futures_live:",

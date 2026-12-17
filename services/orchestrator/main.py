@@ -7,6 +7,7 @@ import html
 import argparse
 import uuid
 from lib.notification.Notification import TELEGRAM_NOTIFICATIONS, notify_alert
+from zoneinfo import ZoneInfo
 from datetime import datetime, time, timedelta
 import common.constants as constant
 import common.shared as shared
@@ -1127,6 +1128,116 @@ def report_global_indices_data():
     logger.info(f"Global Indices Report\n {report}")
     return report
 
+def _build_pulse_snapshot(cycle: int = 0, redis_proxy=None) -> dict:
+    """Structured 5-min market pulse: indices, top/bottom 5, breadth, world, commodities."""
+    now = datetime.now()
+    indices = []
+    for idx in shared.app_ctx.index_token_obj_dict.values():
+        try:
+            if idx.ltp is None:
+                continue
+            expiry = ""
+            dte = None
+            dq = "CLOSED"
+            try:
+                agg = idx._tick_store.options_aggregate or {}
+                expiry = str(agg.get("expiry") or "")[:10]
+                dte = agg.get("dte_business")
+                last = float(agg.get("last_updated") or 0)
+                age = (now.timestamp() - last) if last else None
+                opened = 9 * 60 + 15 <= now.hour * 60 + now.minute <= 15 * 60 + 30
+                if not expiry or expiry < now.date().isoformat():
+                    dq = "STALE"
+                elif not opened:
+                    dq = "OK"
+                elif age is not None and age <= 10:
+                    dq = "OK"
+                else:
+                    dq = "DEGRADED"
+            except Exception as exc:
+                logger.debug(f"[pulse] options context unavailable for {idx.stock_symbol}: {exc}")
+            chg = float(idx.ltp_change_perc) if idx.ltp_change_perc is not None else None
+            indices.append({"symbol": idx.stock_symbol, "ltp": round(float(idx.ltp), 2),
+                            "chg_pct": round(chg, 2) if chg is not None else None,
+                            "expiry": expiry, "dte": dte, "dq": dq})
+        except Exception as exc:
+            logger.debug(f"[pulse] index read failed: {exc}")
+
+    movers = []
+    advances = declines = unchanged = 0
+    for stock in shared.app_ctx.stock_token_obj_dict.values():
+        try:
+            if stock.ltp is None or stock.ltp_change_perc is None:
+                continue
+            chg = float(stock.ltp_change_perc)
+            if chg != chg:
+                continue
+            if chg > 0:
+                advances += 1
+            elif chg < 0:
+                declines += 1
+            else:
+                unchanged += 1
+            movers.append({"symbol": stock.stock_symbol, "ltp": round(float(stock.ltp), 2),
+                           "chg_pct": round(chg, 2)})
+        except Exception as exc:
+            logger.debug(f"[pulse] mover read failed: {exc}")
+    movers.sort(key=lambda m: m["chg_pct"], reverse=True)
+    gainers = [m for m in movers if m["chg_pct"] > 0][:5]
+    losers = sorted([m for m in movers if m["chg_pct"] < 0], key=lambda m: m["chg_pct"])[:5]
+
+    def _quote(obj):
+        try:
+            if obj.is_price_data_empty():
+                return None
+            close_col = obj.priceData["Close"]
+            if isinstance(close_col, pd.DataFrame):
+                close_col = close_col.iloc[:, 0]
+            close_prices = close_col.dropna()
+            if close_prices.empty:
+                return None
+            cur = float(close_prices.iloc[-1])
+            prev = None
+            if obj.prevDayOHLCV and obj.prevDayOHLCV.get("CLOSE") and pd.notna(obj.prevDayOHLCV["CLOSE"]):
+                prev = float(obj.prevDayOHLCV["CLOSE"])
+            elif len(close_prices) >= 2:
+                prev = float(close_prices.iloc[-2])
+            chg = round((cur - prev) / prev * 100, 2) if prev else None
+            return {"symbol": obj.stock_symbol, "price": round(cur, 2), "chg_pct": chg}
+        except Exception as exc:
+            logger.debug(f"[pulse] quote failed for {getattr(obj, 'stock_symbol', '?')}: {exc}")
+            return None
+
+    commodities = [q for q in (_quote(c) for c in shared.app_ctx.commodity_token_obj_dict.values()) if q]
+    global_map = {"USA": [], "Europe": [], "Asia": []}
+    for g in shared.app_ctx.global_indices_token_obj_dict.values():
+        q = _quote(g)
+        if not q:
+            continue
+        sym = str(g.stock_symbol)
+        region = "USA" if sym in ("SPX", "DJI", "NASDAQ") else (
+            "Europe" if sym in ("FTSE", "DAX", "CAC40") else "Asia")
+        global_map[region].append(q)
+
+    paper = None
+    if redis_proxy is not None:
+        try:
+            positions = redis_proxy.hgetall("paper:positions:open") or {}
+            acct = redis_proxy.hgetall("paper:account") or {}
+            paper = {"positions": len(positions),
+                     "unrealized": float(acct.get("unrealized_pnl") or 0),
+                     "realized": float(acct.get("realized_pnl") or 0),
+                     "margin_used": float(acct.get("margin_used") or 0)}
+        except Exception as exc:
+            logger.debug(f"[pulse] paper snapshot failed: {exc}")
+
+    return {"ts": now.astimezone(ZoneInfo("Asia/Kolkata")).isoformat(timespec="seconds"),
+            "date": now.date().isoformat(), "cycle": int(cycle),
+            "indices": indices, "gainers": gainers, "losers": losers,
+            "breadth": {"advances": advances, "declines": declines, "unchanged": unchanged},
+            "commodities": commodities, "global": global_map, "paper": paper}
+
+
 def report_52_week_high_low(max_items: int = 40, clear_after: bool = False):
     """
     Report 52-week High / Low stocks.
@@ -1448,10 +1559,11 @@ def intraday_analysis(loop = True, loop_wait_time = 30, max_cycles = 0):
 
         # Option token subscription is handled by the market-data service.
 
-        report_top_gainers_and_losers()
-        report_index_data()
-        report_commodity_data()
-        report_global_indices_data()
+        try:
+            from lib.pulse import save_snapshot
+            save_snapshot(_build_pulse_snapshot(cycle=cycle, redis_proxy=redis_proxy))
+        except Exception as e:
+            logger.error(f"Pulse snapshot failed: {e}")
 
         # Layer 3: Zombie data watchdog — check live options freshness
         if ENABLE_LIVE_OPTIONS:
@@ -1534,6 +1646,11 @@ def positional_analysis():
     commodity_report = report_commodity_data()
     global_report = report_global_indices_data()
     week52_report = report_52_week_high_low()
+    try:
+        from lib.pulse import save_snapshot
+        save_snapshot(_build_pulse_snapshot(cycle=0, redis_proxy=redis_proxy))
+    except Exception as e:
+        logger.error(f"Pulse EOD snapshot failed: {e}")
 
     # Post-market flows (sector, FII/DII)
     post_market_msgs = []

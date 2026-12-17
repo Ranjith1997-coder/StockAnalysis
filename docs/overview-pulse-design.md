@@ -1,6 +1,6 @@
 # Overview revamp — Market Pulse on the home page
 
-Status: **design for review** · 2026-12-17 · Replaces the separate "Pulse" tab
+Status: **implemented (O1–O3)** · 2026-12-17 · Replaces the separate "Pulse" tab
 idea: the 5-minute market snapshot (indices, top 5 / bottom 5 stocks, world
 markets, commodities) lives on **Overview**, and the **Latest decisions** and
 **Data & Ops** cards are removed from Overview (Decisions and Ops tabs already

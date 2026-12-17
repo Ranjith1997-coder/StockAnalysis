@@ -75,6 +75,9 @@ from services.ui.read_models import (
     get_market_intraday,
     get_ops_state,
     get_overview,
+    get_pulse_day,
+    get_pulse_latest,
+    get_pulse_snapshot,
     get_positions,
     get_rejections,
     get_shadow_state,
@@ -630,6 +633,26 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
                                            date_str=date)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/v1/pulse/latest")
+    async def pulse_latest(request: Request, session: Session = Depends(current_session)):
+        return await _read(get_pulse_latest, _settings(request))
+
+    @app.get("/api/v1/pulse/day")
+    async def pulse_day(request: Request, date: str | None = None,
+                        session: Session = Depends(current_session)):
+        try:
+            return await run_in_threadpool(get_pulse_day, _settings(request), date)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/v1/pulse/snapshots/{snap_id}")
+    async def pulse_snapshot(snap_id: int, request: Request,
+                             session: Session = Depends(current_session)):
+        snap = await run_in_threadpool(get_pulse_snapshot, _settings(request), snap_id)
+        if snap is None:
+            raise HTTPException(404, "pulse snapshot not found")
+        return snap
 
     @app.get("/api/v1/daily")
     async def daily_dates(request: Request, session: Session = Depends(current_session)):
