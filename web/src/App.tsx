@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, ApiError, fmtAge, fmtInr, fmtIst, fmtNum, type Session } from './api'
+import { api, ApiError, epochToIso, fmtAge, fmtDateIst, fmtInr, fmtIst, fmtNum, fmtTimeIst, istDay, type Session } from './api'
 
 type Tab = 'overview' | 'positions' | 'market' | 'decisions' | 'research' | 'config' | 'audit' | 'logs'
 type Json = Record<string, any>
@@ -362,7 +362,7 @@ function TradesHistory({ onAuthFail }: { onAuthFail: () => void }) {
 
   function downloadCsv() {
     if (items.length === 0) return
-    const cols = ['exit_iso', 'entry_iso', 'symbol', 'strategy', 'mode', 'direction',
+    const cols = ['date', 'entry_iso', 'exit_iso', 'symbol', 'strategy', 'mode', 'direction',
       'entry_credit', 'exit_premium', 'pnl', 'exit_reason', 'signal_source']
     const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`
     const csv = [cols.join(','), ...items.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n')
@@ -372,6 +372,20 @@ function TradesHistory({ onAuthFail }: { onAuthFail: () => void }) {
     a.href = url; a.download = 'paper_trades.csv'; a.click()
     URL.revokeObjectURL(url)
   }
+
+  const groups = useMemo(() => {
+    const map = new Map<string, Json[]>()
+    for (const t of items) {
+      const day = istDay(t.exit_iso ?? t.entry_iso) || 'unknown'
+      if (!map.has(day)) map.set(day, [])
+      map.get(day)!.push(t)
+    }
+    return Array.from(map.entries()).map(([date, rows]) => ({
+      date,
+      rows,
+      pnl: rows.reduce((acc, t) => acc + (Number(t.pnl) || 0), 0),
+    }))
+  }, [items])
 
   return (
     <Card title={`Trade history (${items.length})`} right={
@@ -386,19 +400,46 @@ function TradesHistory({ onAuthFail }: { onAuthFail: () => void }) {
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="text-left text-xs uppercase text-slate-500">
-              <tr><th className="py-1">Exit</th><th>Symbol</th><th>Strategy</th><th>Mode</th><th>P&amp;L</th><th>Exit reason</th><th>Source</th></tr>
+              <tr>
+                <th className="py-1">Entry</th><th>Exit</th><th>Symbol</th><th>Strategy</th>
+                <th>Mode</th><th>P&amp;L</th><th>Exit reason</th><th>Source</th>
+              </tr>
             </thead>
-            <tbody>
-              {items.map((t: Json, i: number) => (
-                <tr key={t.position_id ?? i} className="border-t border-slate-800/60">
-                  <td className="py-1 text-slate-400">{fmtIst(t.exit_iso ?? t.entry_iso).slice(-8)}</td>
-                  <td>{t.symbol}</td><td>{t.strategy}</td><td>{t.mode || '—'}</td>
-                  <td className={(t.pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(t.pnl, 2)}</td>
-                  <td>{t.exit_reason || '—'}</td>
-                  <td className="text-slate-400">{t.signal_source || '—'}</td>
+            {groups.map((group) => (
+              <tbody key={group.date}>
+                <tr className="border-t border-slate-700 bg-slate-800/50">
+                  <td colSpan={8} className="px-2 py-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-200">
+                        {group.date === 'unknown' ? 'Unknown date' : fmtDateIst(group.date)}
+                        <span className="ml-2 font-normal text-slate-500">{group.rows.length} trade{group.rows.length === 1 ? '' : 's'}</span>
+                      </span>
+                      <span className={group.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                        Net {fmtInr(group.pnl, 2)}
+                      </span>
+                    </div>
+                  </td>
                 </tr>
-              ))}
-            </tbody>
+                {group.rows.map((t: Json, i: number) => {
+                  const entryIso = t.entry_iso as string | undefined
+                  const exitIso = t.exit_iso as string | undefined
+                  const entryOtherDay = istDay(entryIso) && istDay(entryIso) !== group.date
+                  return (
+                    <tr key={t.position_id ?? `${group.date}-${i}`} className="border-t border-slate-800/60">
+                      <td className="py-1 font-mono text-xs text-slate-300">
+                        {fmtTimeIst(entryIso)}
+                        {entryOtherDay && <span className="ml-1 text-[10px] text-slate-500">{fmtDateIst(entryIso)}</span>}
+                      </td>
+                      <td className="py-1 font-mono text-xs text-slate-300">{fmtTimeIst(exitIso)}</td>
+                      <td>{t.symbol}</td><td>{t.strategy}</td><td>{t.mode || '—'}</td>
+                      <td className={(t.pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(t.pnl, 2)}</td>
+                      <td>{t.exit_reason || '—'}</td>
+                      <td className="text-slate-400">{t.signal_source || '—'}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            ))}
           </table>
         </div>
       )}
@@ -489,6 +530,7 @@ function PositionsPage({ snapshot, session, onAuthFail }: {
             </tbody>
           </table>
           <div className="mt-2 flex flex-wrap gap-4 text-xs text-slate-400">
+            <span>Entry {fmtIst(epochToIso(p.entry_timestamp))}</span>
             <span>Entry credit {fmtInr(p.entry_credit, 2)}</span>
             <span>Est. unrealized <span className={(p.unrealized_est ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(p.unrealized_est, 2)}</span></span>
             <span>Trigger {p.trigger_reason || '—'} (streak {p.trigger_streak ?? 0})</span>

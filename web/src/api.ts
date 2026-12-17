@@ -51,3 +51,35 @@ export function fmtIst(iso: string | null | undefined): string {
   return d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false,
     day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
+
+export function fmtTimeIst(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  return d.toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata', hour12: false,
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  })
+}
+
+export function fmtDateIst(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const d = new Date(iso.length === 10 ? `${iso}T00:00:00+05:30` : iso)
+  if (Number.isNaN(d.getTime())) return String(iso)
+  return d.toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata', weekday: 'short', day: '2-digit',
+    month: 'short', year: 'numeric',
+  })
+}
+
+export function istDay(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+}
+
+export function epochToIso(epoch: number | null | undefined): string | null {
+  if (epoch === null || epoch === undefined || !Number.isFinite(Number(epoch))) return null
+  return new Date(Number(epoch) * 1000).toISOString()
+}
