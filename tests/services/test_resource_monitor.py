@@ -307,7 +307,7 @@ class TestAlerts:
         rc = MagicMock()
         rc.set.return_value = True
 
-        old_ts = time.time() - 120  # 120s ago
+        old_ts = time.time() - 180  # well past offline threshold
         services = {"data-gateway": {"pid": 1234, "status": "healthy",
                                       "last_heartbeat": str(old_ts)}}
         sys_metrics = {"cpu_percent": "10.0", "cpu_core_count": "4",
@@ -320,6 +320,25 @@ class TestAlerts:
         xadd_calls = [c for c in rc.xadd.call_args_list
                       if "Offline" in str(c)]
         assert len(xadd_calls) >= 1
+
+    def test_service_offline_alert_tolerates_one_missed_heartbeat(self):
+        from services.resource_monitor import main as rm
+
+        rc = MagicMock()
+        rc.set.return_value = True
+        recent_ts = time.time() - 90
+        services = {"data-gateway": {"pid": 1234, "status": "idle",
+                                      "last_heartbeat": str(recent_ts)}}
+        sys_metrics = {"cpu_percent": "10.0", "cpu_core_count": "4",
+                       "ram_percent": "50.0"}
+        redis_metrics = {"hit_rate": "95.0", "used_memory_mb": "100",
+                         "maxmemory_mb": "0", "slowlog_count": "0"}
+
+        rm.check_alerts(rc, sys_metrics, services, redis_metrics)
+
+        xadd_calls = [c for c in rc.xadd.call_args_list
+                      if "Offline" in str(c)]
+        assert xadd_calls == []
 
     def test_alert_cooldown_prevents_duplicate(self):
         from services.resource_monitor.main import _alert_cooldown_ok
