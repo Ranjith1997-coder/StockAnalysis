@@ -40,7 +40,10 @@ from datetime import time as _time
 from common.helperFunctions import get_stock_objects_from_json, isNowInTimePeriod
 from common.market_calendar import is_trading_day
 from services.common.redis_proxy import RedisProxy
-from services.data_gateway.yfinance_fetcher import fetch_initial_daily_data, fetch_cycle_data, refresh_prev_day_ohlcv
+from services.data_gateway.yfinance_fetcher import (
+    fetch_initial_daily_data, fetch_cycle_data, refresh_prev_day_ohlcv,
+    fetch_live_global_quotes,
+)
 from services.data_gateway.sensibull_fetcher import (
     fetch_and_publish_cycle_parallel,
     INDEX_ANALYSIS_EXCLUDE,
@@ -73,7 +76,9 @@ PREVDAY_REFRESH_START = _time(8, 50)   # earliest time to refresh prevDayOHLCV
 _running = True
 _positional_done_date = None  # date string when positional fetch completed (prevents redundant cycles)
 _prevday_refresh_date = None  # date string when prevDayOHLCV was last refreshed
-_prevday_nan_pending: set[str] = set()  # symbols where yfinance returned NaN (need Zerodha fallback)
+_prevday_nan_pending: set[str] = set()
+_last_live_quote_ts = 0.0
+LIVE_QUOTE_INTERVAL = 300  # symbols where yfinance returned NaN (need Zerodha fallback)
 _prevday_token_map: dict[str, int] = {}  # {tradingsymbol: instrument_token} for Zerodha fallback
 
 
@@ -218,7 +223,7 @@ def _sleep_seconds(seconds: int):
 
 
 def main():
-    global _running, _positional_done_date, _prevday_refresh_date, _prevday_nan_pending
+    global _running, _positional_done_date, _prevday_refresh_date, _prevday_nan_pending, _last_live_quote_ts
 
     parser = argparse.ArgumentParser(description="StockAnalysis Data Gateway")
     parser.add_argument("--dev-intraday", action="store_true", help="Dev intraday mode")
@@ -347,6 +352,12 @@ def main():
 
     # Mark healthy
     _update_beat(redis, 0, "healthy")
+    try:
+        fetch_live_global_quotes(redis, yf_commodities, yf_globals, yf_to_key_map=yf_to_key_map)
+        _last_live_quote_ts = time.time()
+    except Exception as e:
+        logger.error(f"[data-gateway] initial live quotes failed: {e}")
+
     logger.info("[data-gateway] Initial load complete. Entering main loop.")
 
     # ── Main loop ──────────────────────────────────────────────────────────
@@ -419,6 +430,14 @@ def main():
             action = "fetch"
             mode = "intraday" if is_intraday else "positional"
 
+        # After-hours live world/commodity quotes (ephemeral Redis only)
+        if action in ("idle", "sleep_until_open") and (time.time() - _last_live_quote_ts) >= LIVE_QUOTE_INTERVAL:
+            try:
+                fetch_live_global_quotes(redis, yf_commodities, yf_globals, yf_to_key_map=yf_to_key_map)
+            except Exception as e:
+                logger.error(f"[data-gateway] after-hours live quotes failed: {e}")
+            _last_live_quote_ts = time.time()
+
         if action == "idle":
             _update_beat(redis, cycle_count, "idle", ttl=IDLE_SLEEP + 30, status_detail="idle")
             logger.debug(f"[data-gateway] Cycle {cycle_count}: idle")
@@ -448,6 +467,12 @@ def main():
         try:
             fetch_cycle_data(redis, yf_stocks, yf_indices, yf_commodities, yf_globals,
                              yf_to_key_map=yf_to_key_map, mode=mode)
+            try:
+                fetch_live_global_quotes(redis, yf_commodities, yf_globals,
+                                         yf_to_key_map=yf_to_key_map)
+                _last_live_quote_ts = time.time()
+            except Exception as live_exc:
+                logger.debug(f"[data-gateway] live quotes refresh failed: {live_exc}")
         except Exception as e:
             logger.error(f"[data-gateway] yfinance cycle fetch failed: {e}")
             price_ok = False

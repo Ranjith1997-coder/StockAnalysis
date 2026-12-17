@@ -35,6 +35,7 @@ from lib.alerts import (
     list_alerts,
 )
 from lib.daily_info import list_daily_dates, load_daily_info
+from lib import market_hours
 from lib.pulse import (
     day_snapshots as pulse_day_snapshots,
     get_snapshot as pulse_get_snapshot,
@@ -1112,3 +1113,144 @@ def get_pulse_day(settings: Settings, date_str: str | None = None) -> dict:
 
 def get_pulse_snapshot(settings: Settings, snap_id: int) -> dict | None:
     return pulse_get_snapshot(settings.data_dir, snap_id)
+
+
+_LIVE_GLOBAL_CACHE: dict[str, tuple[float, dict]] = {}
+LIVE_GROUPS = ("USA", "Europe", "Asia", "Commodities", "FX")
+
+
+def _live_symbol_entries(settings: Settings) -> list[tuple[str, str]]:
+    """(tradingsymbol, yfinance symbol) for global indices + commodities + USDINR."""
+    entries: list[tuple[str, str]] = []
+    path = Path(settings.data_dir) / "final_derivatives_list.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8")).get("data", {})
+    except (OSError, ValueError) as exc:
+        logger.debug("[ui-read] symbol list unreadable: %s", exc)
+        data = {}
+    for item in list(data.get("GlobalIndicesList", [])) + list(data.get("CommodityList", [])):
+        sym = str(item.get("tradingsymbol") or "")
+        if sym:
+            entries.append((sym, str(item.get("yfinancetradingsymbol") or sym)))
+    if not any(sym == "USDINR" for sym, _ in entries):
+        entries.append(("USDINR", "INR=X"))
+    return entries
+
+
+def _yf_live_quotes(settings: Settings) -> dict | None:
+    """Direct short fetch (no storage) used only when the Redis cache is stale."""
+    entries = _live_symbol_entries(settings)
+    if not entries:
+        return None
+    try:
+        import yfinance as yf
+        symbols = [yf_sym for _, yf_sym in entries]
+        data = yf.download(symbols, period="5d", interval="15m", group_by="ticker",
+                           auto_adjust=True, progress=False)
+    except Exception as exc:
+        logger.debug("[ui-read] direct yf live fetch failed: %s", exc)
+        return None
+    rows = []
+    for sym, yf_sym in entries:
+        try:
+            frame = data if len(symbols) == 1 else data[yf_sym]
+            frame = frame.dropna(how="all")
+            if frame.empty or "Close" not in frame.columns:
+                continue
+            closes = frame["Close"].dropna()
+            if closes.empty:
+                continue
+            price = float(closes.iloc[-1])
+            last_day = closes.index[-1].date()
+            prev = closes[[idx.date() < last_day for idx in closes.index]]
+            prev_close = float(prev.iloc[-1]) if len(prev) else None
+            chg = round((price - prev_close) / prev_close * 100, 2) if prev_close else None
+            rows.append({"symbol": sym, "price": round(price, 2), "chg_pct": chg})
+        except Exception as exc:
+            logger.debug("[ui-read] direct quote failed for %s: %s", sym, exc)
+    if not rows:
+        return None
+    return {"ts": _now().isoformat(timespec="seconds"), "source": "yfinance-direct", "quotes": rows}
+
+
+def get_live_global(redis, settings: Settings, now: datetime | None = None) -> dict:
+    """Latest world/commodity/FX quotes (ephemeral cache) + open/closed status."""
+    now = _now(now)
+    cache_key = str(settings.data_dir)
+    cached = _LIVE_GLOBAL_CACHE.get(cache_key)
+    import time as _time
+    mon = _time.monotonic()
+    if cached and mon - cached[0] < 15.0:
+        return cached[1]
+
+    payload = None
+    stale = False
+    source = ""
+    try:
+        raw = redis.get("data:live_quotes")
+        if isinstance(raw, str) and raw:
+            payload = json.loads(raw)
+    except Exception as exc:
+        logger.debug("[ui-read] live_quotes read failed: %s", exc)
+    if isinstance(payload, dict):
+        try:
+            data_ts = datetime.fromisoformat(str(payload.get("ts"))).timestamp()
+        except (ValueError, TypeError):
+            data_ts = 0.0
+        age = now.timestamp() - data_ts if data_ts else None
+        if age is None or age > 1200:
+            stale = True
+            payload = None
+    if payload is None:
+        payload = _yf_live_quotes(settings)
+        if payload is not None:
+            stale = False
+        else:
+            snap = pulse_latest_snapshot(settings.data_dir)
+            if snap:
+                rows = []
+                for rows_src in list((snap.get("commodities") or [])) + [
+                        r for region in (snap.get("global") or {}).values() for r in (region or [])]:
+                    rows.append({"symbol": rows_src.get("symbol"),
+                                 "price": rows_src.get("price"),
+                                 "chg_pct": rows_src.get("chg_pct")})
+                payload = {"ts": snap.get("ts"), "source": "pulse_snapshot", "quotes": rows}
+                stale = True
+
+    groups: dict[str, dict] = {}
+    for name in LIVE_GROUPS:
+        st = market_hours.venue_status(
+            {"USA": "NYSE", "Europe": "LSE", "Asia": "TSE",
+             "Commodities": market_hours.COMMODITY_VENUE, "FX": market_hours.FX_VENUE}[name], now)
+        groups[name] = {"open": False, "local_time": st.get("local_time", ""), "rows": []}
+    data_ts_iso = None
+    if isinstance(payload, dict):
+        data_ts_iso = payload.get("ts")
+        source = str(payload.get("source") or "")
+        for q in payload.get("quotes") or []:
+            sym = str(q.get("symbol") or "")
+            if not sym:
+                continue
+            venue = market_hours.venue_for(sym)
+            status = market_hours.venue_status(venue, now) if venue else {"open": False, "local_time": ""}
+            grp = market_hours.quote_group(sym)
+            row = {"symbol": sym, "price": q.get("price"), "chg_pct": q.get("chg_pct"),
+                   "venue": venue, "open": bool(status.get("open"))}
+            groups[grp]["rows"].append(row)
+            if row["open"]:
+                groups[grp]["open"] = True
+    try:
+        data_age = (now - datetime.fromisoformat(str(data_ts_iso))).total_seconds() if data_ts_iso else None
+    except (ValueError, TypeError):
+        data_age = None
+    result = {
+        "schema_version": SCHEMA_VERSION,
+        "as_of": now.isoformat(timespec="seconds"),
+        "data_as_of": data_ts_iso,
+        "age_s": round(data_age, 1) if data_age is not None else None,
+        "stale": stale,
+        "source": source or "unavailable",
+        "groups": groups,
+    }
+    _LIVE_GLOBAL_CACHE[cache_key] = (mon, result)
+    return result

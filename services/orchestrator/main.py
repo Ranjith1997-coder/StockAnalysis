@@ -1647,8 +1647,11 @@ def positional_analysis():
     global_report = report_global_indices_data()
     week52_report = report_52_week_high_low()
     try:
-        from lib.pulse import save_snapshot
-        save_snapshot(_build_pulse_snapshot(cycle=0, redis_proxy=redis_proxy))
+        from lib.pulse import day_snapshots as _pulse_day, save_snapshot
+        _today = datetime.now().date().isoformat()
+        _existing = _pulse_day(None, _today)
+        if not any(s.get("cycle") == 0 and s.get("date") == _today for s in _existing):
+            save_snapshot(_build_pulse_snapshot(cycle=0, redis_proxy=redis_proxy))
     except Exception as e:
         logger.error(f"Pulse EOD snapshot failed: {e}")
 

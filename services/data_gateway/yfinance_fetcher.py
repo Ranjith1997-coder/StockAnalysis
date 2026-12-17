@@ -525,3 +525,60 @@ def _download_group(redis_proxy, symbols: list[str], period: str, interval: str,
 
     except Exception as e:
         logger.error(f"[yfinance] Error fetching {group_name} data: {e}")
+
+
+def fetch_live_global_quotes(redis_proxy, commodity_symbols: list[str], global_symbols: list[str],
+                             yf_to_key_map: dict[str, str] = None) -> None:
+    """Light yfinance fetch for world+commodity+FX quotes after Indian hours.
+
+    Writes ONLY an ephemeral Redis cache (data:live_quotes, TTL 20 min) — no DB
+    or file persistence.
+    """
+    import json
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo as _ZoneInfo
+
+    symbols = list(dict.fromkeys(list(global_symbols or []) + list(commodity_symbols or [])))
+    if not symbols:
+        return
+    ist = _ZoneInfo("Asia/Kolkata")
+    rows = []
+    try:
+        data = yf.download(symbols, period="5d", interval="15m", group_by="ticker",
+                           auto_adjust=True, progress=False)
+        for symbol in symbols:
+            try:
+                sym_data = data if len(symbols) == 1 else data[symbol]
+                sym_data = sym_data.dropna(how="all")
+                if sym_data.empty or "Close" not in sym_data.columns:
+                    continue
+                try:
+                    if sym_data.index.tz is None:
+                        sym_data.index = sym_data.index.tz_localize("UTC").tz_convert(ist)
+                    else:
+                        sym_data.index = sym_data.index.tz_convert(ist)
+                except Exception as tz_exc:
+                    logger.debug(f"[yfinance] live tz convert failed: {tz_exc}")
+                closes = sym_data["Close"].dropna()
+                if closes.empty:
+                    continue
+                price = float(closes.iloc[-1])
+                last_day = closes.index[-1].date()
+                prev_closes = closes[[idx.date() < last_day for idx in closes.index]]
+                prev = float(prev_closes.iloc[-1]) if len(prev_closes) else None
+                chg = round((price - prev) / prev * 100, 2) if prev else None
+                key = (yf_to_key_map or {}).get(symbol, symbol.replace(".NS", ""))
+                rows.append({"symbol": key, "price": round(price, 2), "chg_pct": chg})
+            except Exception as exc:
+                logger.debug(f"[yfinance] live quote failed for {symbol}: {exc}")
+    except Exception as exc:
+        logger.error(f"[yfinance] live global quote fetch failed: {exc}")
+        return
+    payload = {"ts": _dt.now(ist).isoformat(timespec="seconds"), "source": "yfinance", "quotes": rows}
+    try:
+        if hasattr(redis_proxy, "set_with_ttl"):
+            redis_proxy.set_with_ttl("data:live_quotes", json.dumps(payload), ex=1200)
+        else:
+            redis_proxy.set("data:live_quotes", json.dumps(payload))
+    except Exception as exc:
+        logger.debug(f"[yfinance] live_quotes write failed: {exc}")

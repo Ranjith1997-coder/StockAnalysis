@@ -203,6 +203,18 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-17 — **Overview header simplified + live after-hours world/commodity quotes**:
+  removed Market Pulse scrubber (cycle dropdown, ◀▶, Live, date); header
+  shows LIVE · updated / Market closed · final snapshot; `lib/market_hours.py`
+  venue sessions (India, NYSE/NASDAQ, LSE, XETRA, Euronext, TSE, HKEX, SSE,
+  KRX, COMEX/NYMEX 24x5 with break, FX 24x5); data-gateway fetches light
+  world+commodity+FX quotes every 5 min outside Indian hours into ephemeral
+  Redis `data:live_quotes` (TTL 20 min, no DB/files) and each cycle;
+  `GET /api/v1/market/live-global` (15 s cache, direct yfinance fallback,
+  stale pulse fallback) adds open/closed + local time per venue; Overview
+  World & Commodities card now polls it every 30 s with Open/Closed pills;
+  EOD pulse snapshot guarded against duplicate c0 on restart. Tests:
+  `test_market_hours_live.py` (6).
 - 2026-12-17 — **Overview Market Pulse implemented (O1–O3)**:
   `lib/pulse.py` (data/pulse.db snapshots + data:pulse:latest + pulse:new);
   orchestrator `_build_pulse_snapshot` records every intraday 5-min cycle

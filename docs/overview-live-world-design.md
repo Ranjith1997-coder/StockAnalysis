@@ -1,6 +1,6 @@
 # Overview — simplify pulse header + live world/commodity quotes after Indian hours
 
-Status: **design for review** · 2026-12-17 · Follows
+Status: **implemented (W1–W3)** · 2026-12-17 · Follows
 [`overview-pulse-design.md`](./overview-pulse-design.md).
 
 Owner decisions:

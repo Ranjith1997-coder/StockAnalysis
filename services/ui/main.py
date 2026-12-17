@@ -72,6 +72,7 @@ from services.ui.read_models import (
     get_lab_runs,
     get_logs,
     get_market_snapshot,
+    get_live_global,
     get_market_intraday,
     get_ops_state,
     get_overview,
@@ -552,6 +553,10 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
     async def market_snapshot(symbol: str, request: Request,
                               session: Session = Depends(current_session)):
         return await _read(get_market_snapshot, _redis(request), _settings(request), symbol)
+
+    @app.get("/api/v1/market/live-global")
+    async def market_live_global(request: Request, session: Session = Depends(current_session)):
+        return await _read(get_live_global, _redis(request), _settings(request))
 
     @app.get("/api/v1/market/{symbol}/intraday")
     async def market_intraday(symbol: str, request: Request, date: str | None = None,

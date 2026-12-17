@@ -291,42 +291,35 @@ function OverviewPage({ snapshot, onOpenMarket }: {
   const pulseMeta = (o?.pulse_meta as Json | null | undefined) ?? null
   const latestId = pulseMeta?.latest_id
   const today = todayIst()
-  const [pulseDate, setPulseDate] = useState<string>((pulseMeta?.date as string | undefined) || today)
   const [dayData, setDayData] = useState<Json | null>(null)
-  const [cycleIdx, setCycleIdx] = useState<number | null>(null)
-  const [followLive, setFollowLive] = useState(true)
   const [pulseStock, setPulseStock] = useState<Json | null>(null)
+  const [liveGlobal, setLiveGlobal] = useState<Json | null>(null)
 
   useEffect(() => {
-    const metaDate = pulseMeta?.date as string | undefined
-    if (pulseDate === today && metaDate && metaDate !== pulseDate && latestId !== undefined) {
-      setPulseDate(metaDate)
-      return
-    }
+    const day = (pulseMeta?.date as string | undefined) || today
     let ignore = false
-    api<Json>(`/api/v1/pulse/day?date=${encodeURIComponent(pulseDate)}`)
-      .then((d) => { if (!ignore) { setDayData(d); if (followLive) setCycleIdx(null) } })
+    api<Json>(`/api/v1/pulse/day?date=${encodeURIComponent(day)}`)
+      .then((d) => { if (!ignore) setDayData(d) })
       .catch(() => { if (!ignore) setDayData(null) })
     return () => { ignore = true }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [latestId, pulseDate])
+  }, [latestId, pulseMeta?.date, today])
+
+  useEffect(() => {
+    let ignore = false
+    const loadLive = () => {
+      api<Json>('/api/v1/market/live-global')
+        .then((d) => { if (!ignore) setLiveGlobal(d) })
+        .catch(() => { /* keep previous */ })
+    }
+    loadLive()
+    const timer = window.setInterval(loadLive, 30000)
+    return () => { ignore = true; window.clearInterval(timer) }
+  }, [])
 
   const snaps = useMemo(() => ((dayData?.snapshots as Json[] | undefined) ?? []), [dayData])
   const lastIdx = snaps.length - 1
-  const selIdx = cycleIdx === null || cycleIdx > lastIdx ? lastIdx : Math.max(0, cycleIdx)
-  const current = selIdx >= 0 ? snaps[selIdx] : null
-  const prevSnap = selIdx > 0 ? snaps[selIdx - 1] : null
-
-  function step(delta: number) {
-    if (snaps.length === 0) return
-    setFollowLive(false)
-    setCycleIdx(Math.max(0, Math.min(lastIdx, selIdx + delta)))
-  }
-  function goLive() { setFollowLive(true); setCycleIdx(null) }
-  function selectCycle(idx: number) {
-    if (idx >= lastIdx) { goLive(); return }
-    setFollowLive(false); setCycleIdx(idx)
-  }
+  const current = lastIdx >= 0 ? snaps[lastIdx] : null
+  const prevSnap = lastIdx > 0 ? snaps[lastIdx - 1] : null
   function indexSeries(symbol: string): number[] {
     const out: number[] = []
     for (const snap of snaps) {
@@ -360,37 +353,19 @@ function OverviewPage({ snapshot, onOpenMarket }: {
   const gainers = (current?.gainers as Json[] | undefined) ?? []
   const losers = (current?.losers as Json[] | undefined) ?? []
   const breadth = (current?.breadth as Json | undefined) ?? null
-  const global = (current?.global as Record<string, Json[]> | undefined) ?? {}
-  const commodities = (current?.commodities as Json[] | undefined) ?? []
   const adv = Number(breadth?.advances ?? 0), dec = Number(breadth?.declines ?? 0), unc = Number(breadth?.unchanged ?? 0)
   const breadthTotal = Math.max(1, adv + dec + unc)
 
   return (
     <div className="space-y-4">
       <Card title="Market Pulse" right={
-        <div className="flex flex-wrap items-center gap-1 text-xs">
-          <button onClick={() => step(-1)} disabled={snaps.length === 0 || selIdx <= 0}
-            className="rounded border border-slate-700 px-2 py-0.5 hover:bg-slate-800 disabled:opacity-30">◀</button>
-          <select value={snaps.length ? selIdx : -1} disabled={snaps.length === 0}
-            onChange={(e) => selectCycle(Number(e.target.value))}
-            className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5">
-            {snaps.length === 0 ? <option value={-1}>no snapshots</option> : snaps.map((snap: Json, i: number) => (
-              <option key={String(snap.id)} value={i}>{String(snap.ts).slice(11, 16)} (c{String(snap.cycle)})</option>
-            ))}
-          </select>
-          <button onClick={() => step(1)} disabled={snaps.length === 0 || selIdx >= lastIdx}
-            className="rounded border border-slate-700 px-2 py-0.5 hover:bg-slate-800 disabled:opacity-30">▶</button>
-          {!followLive && snaps.length > 0 && (
-            <button onClick={goLive} className="rounded border border-sky-600 px-2 py-0.5 text-sky-200 hover:bg-sky-950/40">
-              Live ({String(snaps[lastIdx]?.ts).slice(11, 16)})
-            </button>
-          )}
-          {followLive && snaps.length > 0 && <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">LIVE</Pill>}
-          <input type="date" value={pulseDate}
-            onChange={(e) => { setFollowLive(true); setCycleIdx(null); setPulseStock(null); setPulseDate(e.target.value) }}
-            className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5" />
-          {current && <span className="text-slate-500">{fmtAge(Math.max(0, (Date.now() - new Date(String(current.ts)).getTime()) / 1000))}</span>}
-        </div>
+        o.session?.phase === 'open'
+          ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">
+              LIVE · updated {current ? fmtAge(Math.max(0, (Date.now() - new Date(String(current.ts)).getTime()) / 1000)) : '—'}
+            </Pill>
+          : <Pill className="bg-slate-600/20 text-slate-300 ring-slate-600/40">
+              Market closed · final snapshot {current ? fmtTimeIst(String(current.ts)) : '—'}
+            </Pill>
       }>
         {(o.indices ?? []).length === 0 && <div className="text-sm text-slate-500">No index data.</div>}
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -441,6 +416,11 @@ function OverviewPage({ snapshot, onOpenMarket }: {
             Pulse snapshots start from the next 5-min intraday cycle — showing live index data as fallback.
           </div>
         )}
+        {snaps.length > 0 && o.session?.phase !== 'open' && (
+          <div className="mt-2 text-[11px] text-slate-500">
+            Indian market closed — indices, movers and breadth are the final session snapshot ({current ? fmtTimeIst(String(current.ts)) : '—'}). World markets and commodities below stay live.
+          </div>
+        )}
       </Card>
 
       <div className="grid gap-4 xl:grid-cols-3">
@@ -448,45 +428,57 @@ function OverviewPage({ snapshot, onOpenMarket }: {
           onPick={pickMover} rankDelta={rankDelta} />
         <PulseMoverTable title="Bottom 5 losers" side="losers" rows={losers}
           onPick={pickMover} rankDelta={rankDelta} />
-        <Card title="World markets & commodities">
-          {(['USA', 'Europe', 'Asia'] as const).map((region) => {
-            const rows = global[region] ?? []
-            if (rows.length === 0) return null
-            return (
-              <div key={region} className="mb-2">
-                <div className="mb-1 text-[11px] uppercase tracking-wide text-slate-500">{region}</div>
-                {rows.map((r: Json) => {
-                  const c = r.chg_pct === null || r.chg_pct === undefined ? null : Number(r.chg_pct)
-                  return (
-                    <div key={String(r.symbol)} className="flex justify-between border-t border-slate-800/60 py-0.5 text-xs">
-                      <span className="text-slate-300">{String(r.symbol)}</span>
-                      <span><span className="font-mono text-slate-200">{fmtNum(r.price, 2)}</span>
-                        {c !== null && <span className={c >= 0 ? ' ml-2 text-emerald-400' : ' ml-2 text-rose-400'}>{c >= 0 ? '+' : ''}{fmtNum(c, 2)}%</span>}
+        <Card title="World markets & commodities" right={
+          liveGlobal ? (
+            <span className={`text-[11px] ${liveGlobal.stale ? 'text-amber-300' : 'text-slate-500'}`}>
+              {liveGlobal.stale ? 'stale' : 'live'} · updated {fmtAge(liveGlobal.age_s as number | null)}
+            </span>
+          ) : null
+        }>
+          {!liveGlobal ? <div className="text-sm text-slate-500">Loading world markets…</div> : (
+            (() => {
+              const groups = (liveGlobal.groups as Record<string, Json> | undefined) ?? {}
+              const order = ['USA', 'Europe', 'Asia', 'Commodities', 'FX'] as const
+              const hasAny = order.some((name) => (((groups[name]?.rows as Json[] | undefined) ?? []).length > 0))
+              if (!hasAny) return <div className="text-sm text-slate-500">Waiting for live quotes…</div>
+              return order.map((name) => {
+                const grp = groups[name]
+                const rows = (grp?.rows as Json[] | undefined) ?? []
+                if (!grp || rows.length === 0) return null
+                return (
+                  <div key={name} className="mb-2">
+                    <div className="mb-1 flex items-center justify-between text-[11px] uppercase tracking-wide text-slate-500">
+                      <span>{name}</span>
+                      <span className="flex items-center gap-1.5">
+                        {grp.local_time ? <span className="normal-case text-slate-500">{String(grp.local_time)}</span> : null}
+                        <Pill className={grp.open ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-slate-600/20 text-slate-400 ring-slate-600/40'}>
+                          {grp.open ? 'Open' : 'Closed'}
+                        </Pill>
                       </span>
                     </div>
-                  )
-                })}
-              </div>
-            )
-          })}
-          {commodities.length > 0 && (
-            <div className="mt-2">
-              <div className="mb-1 text-[11px] uppercase tracking-wide text-slate-500">Commodities &amp; FX</div>
-              {commodities.map((r: Json) => {
-                const c = r.chg_pct === null || r.chg_pct === undefined ? null : Number(r.chg_pct)
-                return (
-                  <div key={String(r.symbol)} className="flex justify-between border-t border-slate-800/60 py-0.5 text-xs">
-                    <span className="text-slate-300">{String(r.symbol)}</span>
-                    <span><span className="font-mono text-slate-200">{fmtNum(r.price, 2)}</span>
-                      {c !== null && <span className={c >= 0 ? ' ml-2 text-emerald-400' : ' ml-2 text-rose-400'}>{c >= 0 ? '+' : ''}{fmtNum(c, 2)}%</span>}
-                    </span>
+                    {rows.map((r: Json) => {
+                      const c = r.chg_pct === null || r.chg_pct === undefined ? null : Number(r.chg_pct)
+                      return (
+                        <div key={String(r.symbol)} className="flex justify-between border-t border-slate-800/60 py-0.5 text-xs">
+                          <span className="flex items-center gap-1.5 text-slate-300">
+                            <span className={`h-1.5 w-1.5 rounded-full ${r.open ? 'bg-emerald-400' : 'bg-slate-600'}`} title={r.open ? 'Open' : 'Closed'} />
+                            {String(r.symbol)}
+                          </span>
+                          <span>
+                            <span className="font-mono text-slate-200">{fmtNum(r.price, 2)}</span>
+                            {c !== null && (
+                              <span className={c >= 0 ? ' ml-2 text-emerald-400' : ' ml-2 text-rose-400'}>
+                                {c >= 0 ? '+' : ''}{fmtNum(c, 2)}%
+                              </span>
+                            )}
+                          </span>
+                        </div>
+                      )
+                    })}
                   </div>
                 )
-              })}
-            </div>
-          )}
-          {Object.keys(global).length === 0 && commodities.length === 0 && (
-            <div className="text-sm text-slate-500">No world/commodity data in this snapshot.</div>
+              })
+            })()
           )}
         </Card>
       </div>

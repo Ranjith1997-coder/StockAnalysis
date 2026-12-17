@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 DATA_KEY_PREFIXES = (
     "data:tick:",
     "data:pulse:",
+    "data:live_quotes",
     "data:options_live:",
     "data:options_agg:",
     "data:futures_live:",
