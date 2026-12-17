@@ -5,6 +5,8 @@ import os
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from services.common.version import BUILD_LABEL, GIT_COMMIT
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Registry entries expected to be beating during a live session. Missing ones
@@ -53,7 +55,8 @@ class Settings:
     cookie_secure: bool = True
     host: str = "127.0.0.1"
     port: int = 8787
-    commit: str = ""
+    commit: str = GIT_COMMIT
+    version: str = BUILD_LABEL
     sse_interval_s: float = 1.5
 
     @classmethod
@@ -68,7 +71,8 @@ class Settings:
             cookie_secure=env.get("UI_COOKIE_SECURE", "1").strip().lower() not in ("0", "false", "no"),
             host=env.get("UI_HOST", "127.0.0.1"),
             port=int(env.get("UI_PORT", "8787")),
-            commit=env.get("GIT_COMMIT", ""),
+            commit=env.get("GIT_COMMIT") or GIT_COMMIT,
+            version=BUILD_LABEL,
             sse_interval_s=float(env.get("UI_SSE_INTERVAL_S", "1.5")),
         )
         return replace(base, **overrides) if overrides else base

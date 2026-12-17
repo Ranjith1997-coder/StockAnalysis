@@ -540,9 +540,9 @@ def get_overview(redis, settings: Settings, now: datetime | None = None) -> dict
     except Exception as exc:
         logger.debug("[ui-read] entry gate read failed: %s", exc)
         entry_gate = "UNKNOWN"
-    deployed_sha = settings.commit
+    deployed_sha = next((s.get("commit") for s in services if s.get("commit")), None)
     if not deployed_sha:
-        deployed_sha = next((s.get("commit") for s in services if s.get("commit")), None)
+        deployed_sha = settings.commit
     ops = get_ops_state(settings, now)
     return {
         "schema_version": SCHEMA_VERSION,

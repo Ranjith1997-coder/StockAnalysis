@@ -24,6 +24,7 @@ from starlette.concurrency import run_in_threadpool
 
 from lib.logging_util import get_logger
 from services.common.redis_proxy import RedisProxy
+from services.common.version import BUILD_LABEL, GIT_COMMIT, GIT_DIRTY
 from services.ui.audit import AuditLog
 from services.ui.auth import (
     AuthUnavailable,
@@ -136,7 +137,8 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
 
     @app.get("/healthz")
     def healthz():
-        return {"status": "ok", "service": "ui", "schema_version": 1}
+        return {"status": "ok", "service": "ui", "schema_version": 1,
+                "version": BUILD_LABEL, "commit": GIT_COMMIT, "dirty": GIT_DIRTY}
 
     # ── auth ────────────────────────────────────────────────────────────
 
@@ -318,15 +320,14 @@ REGISTRY_KEY = "service:registry:ui"
 
 
 def update_heartbeat(redis) -> None:
-    settings = Settings.from_env()
     redis.hset(REGISTRY_KEY, mapping={
         "name": "ui",
         "pid": str(os.getpid()),
         "status": "healthy",
         "last_heartbeat": str(time.time()),
-        "version": "1.0",
-        "commit": settings.commit or "",
-        "dirty": "False",
+        "version": BUILD_LABEL,
+        "commit": GIT_COMMIT,
+        "dirty": str(GIT_DIRTY),
     })
     redis.expire(REGISTRY_KEY, 120)
 

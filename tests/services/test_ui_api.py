@@ -36,7 +36,9 @@ def _login(client: TestClient) -> dict:
 
 def test_healthz_public_and_api_requires_auth(tmp_path):
     client, _, _ = _make(tmp_path)
-    assert client.get("/healthz").json()["status"] == "ok"
+    health = client.get("/healthz").json()
+    assert health["status"] == "ok"
+    assert health["commit"] and "version" in health
     assert client.get("/api/v1/overview").status_code == 401
     assert client.get("/api/v1/stream").status_code == 401
 
