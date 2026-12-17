@@ -1,4 +1,3 @@
-import pandas as pd, os, datetime, json
 from .registry import load_sources
 from .analysis import PostMarketAnalyzer
 from .summary import PostMarketSummaryBuilder
@@ -28,6 +27,11 @@ def run_post_market_pipeline():
 def build_summary(outputs):
     builder = PostMarketSummaryBuilder()
     return builder.build(outputs)
+
+def run_and_summarize_with_data():
+    outputs, analyzer = run_post_market_pipeline()
+    return build_summary(outputs), outputs
+
 
 def run_and_summarize():
     outputs, analyzer = run_post_market_pipeline()

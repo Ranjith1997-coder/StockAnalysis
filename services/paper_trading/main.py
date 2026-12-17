@@ -176,6 +176,8 @@ def persist_new_position(redis, position: PaperPosition) -> None:
         format_entry_notification(position), parse_mode="HTML", symbol=position.symbol,
         alert_kind="paper", priority="MEDIUM",
         link={"page": "positions", "position_id": position.position_id},
+        meta={"strategy": position.strategy, "direction": position.direction,
+              "score": position.signal_score},
     )
     logger.info("[paper-trading] Opened %s %s credit=₹%.0f margin=₹%.0f",
                 position.symbol, position.strategy, position.entry_credit, position.margin_blocked)
@@ -247,6 +249,9 @@ def _persist_closed_position_locked(redis, position: PaperPosition) -> bool:
         format_exit_notification(position), parse_mode="HTML", symbol=position.symbol,
         alert_kind="paper", priority="HIGH",
         link={"page": "positions", "position_id": position.position_id},
+        meta={"strategy": position.strategy, "direction": position.direction,
+              "score": position.signal_score,
+              "exit_reason": position.exit_reason},
     )
     logger.info("[paper-trading] Closed %s %s reason=%s pnl=₹%.0f",
                 position.symbol, position.strategy, position.exit_reason, pnl)

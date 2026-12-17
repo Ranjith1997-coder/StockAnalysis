@@ -6,7 +6,7 @@ import traceback
 import html
 import argparse
 import uuid
-from lib.notification.Notification import TELEGRAM_NOTIFICATIONS
+from lib.notification.Notification import TELEGRAM_NOTIFICATIONS, notify_alert
 from datetime import datetime, time, timedelta
 import common.constants as constant
 import common.shared as shared
@@ -23,7 +23,7 @@ from lib.notification.bot_listener import init_telegram_bot
 import threading
 from lib.zerodha.pubsub import listen_until_closed
 from lib.zerodha.zerodha_connect import KiteConnect
-from .post_market_analysis.runner import run_and_summarize
+from .post_market_analysis.runner import run_and_summarize_with_data
 from .premarket.premarket_report import run_global_cues_report, run_preopen_report
 from common.token_registry import TokenRegistry, TokenInfo, TokenType
 from lib.intelligence.correlator import Confluence
@@ -1366,7 +1366,10 @@ def intraday_analysis(loop = True, loop_wait_time = 30, max_cycles = 0):
 
     logger.info("Market time open. Starting Intraday analysis")
 
-    TELEGRAM_NOTIFICATIONS.send_notification("\U0001F4C8 <b>Intraday Analysis Started</b> \U0001F4C8", parse_mode="HTML")
+    notify_alert("\U0001F4C8 <b>Intraday Analysis Started</b> \U0001F4C8", kind="session",
+                 priority="INFO", message_type="startup",
+                 title="Intraday analysis started",
+                 meta={"phase": "intraday_start"})
 
     is_in_time_period = isNowInTimePeriod(time(9,15), time(15,30), datetime.now().time())
     cycle = 0
@@ -1459,7 +1462,10 @@ def positional_analysis():
             sleep(time_to_sleep.total_seconds())
     
     logger.info("EOD analysis Started")
-    TELEGRAM_NOTIFICATIONS.send_notification("\U0001F4CA <b>EOD Analysis Started</b> \U0001F4CA", parse_mode="HTML")
+    notify_alert("\U0001F4CA <b>EOD Analysis Started</b> \U0001F4CA", kind="session",
+                 priority="INFO", message_type="startup",
+                 title="EOD / positional analysis started",
+                 meta={"phase": "eod_start"})
     stock_alerts = []
 
     shared.ticker_52_week_high_list.clear()
@@ -1489,10 +1495,22 @@ def positional_analysis():
     post_market_msgs = []
     if ENABLE_POST_MARKET:
         try:
-            post_market_msgs = run_and_summarize() or []
+            post_data = run_and_summarize_with_data()
+            post_market_msgs, post_market_outputs = post_data if post_data else ([], [])
             for msg in post_market_msgs:
                 TELEGRAM_NOTIFICATIONS.send_notification(msg, parse_mode="HTML")
                 logger.info(msg)
+            try:
+                from lib.daily_info import save_daily_info
+                saved = save_daily_info(post_market_outputs or [])
+                logger.info("[post-market] daily info saved for %s (%d sections)",
+                            saved.get("date"), len(saved.get("sections") or {}))
+                notify_alert("\U0001F4CA <b>Post-market report ready</b> \U0001F4CA",
+                             kind="session", priority="INFO", message_type="report",
+                             title="Post-market report ready",
+                             meta={"phase": "post_market_ready"})
+            except Exception as e:
+                logger.error(f"Daily info save failed: {e}")
         except Exception as e:
             logger.error(f"Post-market pipeline failed: {e}")
 

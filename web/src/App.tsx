@@ -3,7 +3,7 @@ import { createChart, LineSeries } from 'lightweight-charts'
 import * as echarts from 'echarts'
 import { api, ApiError, epochToIso, fmtAge, fmtDateIst, fmtInr, fmtIst, fmtNum, fmtTimeIst, istDay, type Session } from './api'
 
-type Tab = 'overview' | 'positions' | 'market' | 'signals' | 'decisions' | 'alerts' | 'research' | 'risk' | 'ops' | 'weights' | 'config' | 'audit' | 'logs'
+type Tab = 'overview' | 'positions' | 'market' | 'signals' | 'decisions' | 'alerts' | 'research' | 'daily' | 'risk' | 'ops' | 'weights' | 'config' | 'audit' | 'logs'
 type Json = Record<string, any>
 
 const TABS: { id: Tab; label: string }[] = [
@@ -14,6 +14,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'decisions', label: 'Decisions' },
   { id: 'alerts', label: 'Alerts' },
   { id: 'research', label: 'Research' },
+  { id: 'daily', label: 'Day Info' },
   { id: 'risk', label: 'Risk' },
   { id: 'ops', label: 'Ops' },
   { id: 'weights', label: 'Weights' },
@@ -1509,12 +1510,15 @@ function ResearchPage({ onAuthFail }: { onAuthFail: () => void }) {
   )
 }
 
-const ALERT_KINDS = [
-  { id: '', label: 'All' },
-  { id: 'system', label: 'System' },
-  { id: 'paper', label: 'Paper' },
+const PRIMARY_KINDS = [
   { id: 'intraday', label: 'Intraday' },
   { id: 'positional', label: 'Positional' },
+]
+const OTHER_KINDS = [
+  { id: '', label: 'All kinds' },
+  { id: 'system', label: 'System' },
+  { id: 'paper', label: 'Paper' },
+  { id: 'session', label: 'Session' },
   { id: 'live_options', label: 'Live options' },
 ]
 
@@ -1533,70 +1537,143 @@ function alertBorderClass(priority: string, read: boolean): string {
   return 'border-slate-800'
 }
 
+function Sparkline({ points }: { points: number[] }) {
+  if (points.length === 0) return <div className="h-7 w-full rounded bg-slate-800/40" />
+  const min = Math.min(...points)
+  const max = Math.max(...points)
+  const span = max - min || 1
+  const w = 120, h = 28
+  const path = points.map((v, i) => {
+    const x = points.length === 1 ? w / 2 : (i / (points.length - 1)) * w
+    const y = h - 2 - ((v - min) / span) * (h - 4)
+    return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`
+  }).join(' ')
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="h-7 w-full">
+      <path d={path} fill="none" stroke="#38bdf8" strokeWidth="1.5" />
+    </svg>
+  )
+}
+
+function AlertItemCard({ a, onMarkRead, onNavigate, expanded, onToggle }: {
+  a: Json; onMarkRead: (id: number) => void; onNavigate: (link: Json) => void
+  expanded: boolean; onToggle: () => void
+}) {
+  const bodyText = String(a.body_text || '')
+  const long = bodyText.split('\n').length > 6 || bodyText.length > 420
+  return (
+    <div className={`rounded border bg-slate-900/70 p-3 ${alertBorderClass(String(a.priority), Boolean(a.read))}`}>
+      <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
+        <Pill className={alertPriorityClass(String(a.priority))}>{String(a.priority)}</Pill>
+        <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">{String(a.kind)}</Pill>
+        {a.score !== null && a.score !== undefined && (
+          <Pill className="bg-indigo-500/15 text-indigo-200 ring-indigo-500/30">score {fmtNum(a.score, 1)}</Pill>
+        )}
+        {a.setup && <Pill className="bg-emerald-500/10 text-emerald-300 ring-emerald-500/25">{String(a.setup)}</Pill>}
+        {a.direction && <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">{String(a.direction)}</Pill>}
+        {a.telegram_forward && (a.telegram_sent
+          ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">Telegram sent</Pill>
+          : <Pill className="bg-rose-500/15 text-rose-300 ring-rose-500/30">Telegram failed</Pill>)}
+        <span className="font-mono text-slate-400">{fmtTimeIst(a.ts)}</span>
+        {a.symbol && (
+          <button onClick={() => onNavigate({ page: 'market', symbol: a.symbol })}
+            className="rounded bg-sky-500/10 px-1.5 py-0.5 text-sky-300 ring-1 ring-inset ring-sky-500/30 hover:bg-sky-500/20">
+            {String(a.symbol)}
+          </button>
+        )}
+        {Number(a.dup_count) > 1 && (
+          <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">×{Number(a.dup_count)}</Pill>
+        )}
+        {!a.read && <span className="ml-auto h-2 w-2 rounded-full bg-sky-400" />}
+      </div>
+      <div className={`text-sm font-semibold ${a.read ? 'text-slate-400' : 'text-slate-100'}`}>{String(a.title || '')}</div>
+      <div className={`mt-1 whitespace-pre-wrap text-xs text-slate-300 ${long && !expanded ? 'max-h-24 overflow-hidden' : ''}`}>{bodyText}</div>
+      <div className="mt-1 flex flex-wrap gap-2 text-xs">
+        {long && (
+          <button onClick={onToggle} className="text-[11px] text-sky-400 hover:underline">{expanded ? 'Show less' : 'Show more'}</button>
+        )}
+        {!a.read && (
+          <button onClick={() => onMarkRead(Number(a.id))}
+            className="rounded border border-slate-700 px-2 py-0.5 hover:bg-slate-800">Mark read</button>
+        )}
+        {(a.link || a.symbol) && (
+          <button onClick={() => { if (!a.read) onMarkRead(Number(a.id)); if (a.link && typeof a.link === 'object') onNavigate(a.link as Json); else if (a.symbol) onNavigate({ page: 'market', symbol: a.symbol }) }}
+            className="rounded border border-slate-700 px-2 py-0.5 hover:bg-slate-800">Open</button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
   session: Session
   snapshot: Json | null
   onAuthFail: () => void
   onNavigate: (link: Json) => void
 }) {
-  const [kind, setKind] = useState('')
+  const [kind, setKind] = useState('intraday')
+  const [view, setView] = useState<'stocks' | 'timeline' | 'activity'>('stocks')
+  const [date, setDate] = useState(todayIst())
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [escalatedOnly, setEscalatedOnly] = useState(false)
   const [symbol, setSymbol] = useState('')
   const [q, setQ] = useState('')
+  const [groups, setGroups] = useState<Json[]>([])
   const [items, setItems] = useState<Json[]>([])
-  const [hasMore, setHasMore] = useState(false)
+  const [activity, setActivity] = useState<Json | null>(null)
+  const [sessionEvents, setSessionEvents] = useState<Json[]>([])
+  const [stockDetail, setStockDetail] = useState<Json | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [info, setInfo] = useState<string | null>(null)
   const [prefs, setPrefs] = useState<Json | null>(null)
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({})
   const [busy, setBusy] = useState(false)
 
-  const params = useCallback((beforeId?: number) => {
-    const p = new URLSearchParams({ limit: '100' })
-    if (kind) p.set('kind', kind)
-    if (unreadOnly) p.set('unread', '1')
-    if (escalatedOnly) p.set('escalated', '1')
-    if (symbol.trim()) p.set('symbol', symbol.trim().toUpperCase())
-    if (q.trim()) p.set('q', q.trim())
-    if (beforeId) p.set('before_id', String(beforeId))
-    return p
-  }, [kind, unreadOnly, escalatedOnly, symbol, q])
+  const isPrimary = kind === 'intraday' || kind === 'positional'
+  const headers = useMemo(() => ({ 'X-CSRF-Token': session.csrf }), [session.csrf])
 
   const load = useCallback(async () => {
     try {
-      const data = await api<Json>(`/api/v1/alerts?${params().toString()}`)
-      setItems(data.items ?? [])
-      setHasMore(Boolean(data.has_more))
+      const p = new URLSearchParams({ date })
+      if (kind) p.set('kind', kind)
+      if (unreadOnly) p.set('unread', '1')
+      if (isPrimary && view === 'stocks') {
+        const d = await api<Json>(`/api/v1/alerts/grouped?${p.toString()}`)
+        setGroups(d.groups ?? [])
+      } else if (isPrimary && view === 'activity') {
+        p.set('bucket_minutes', '15')
+        setActivity(await api<Json>(`/api/v1/alerts/activity?${p.toString()}`))
+      } else {
+        if (escalatedOnly) p.set('escalated', '1')
+        if (symbol.trim()) p.set('symbol', symbol.trim().toUpperCase())
+        if (q.trim()) p.set('q', q.trim())
+        p.set('limit', '200')
+        const d = await api<Json>(`/api/v1/alerts?${p.toString()}`)
+        setItems(d.items ?? [])
+      }
       setError(null)
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) onAuthFail()
       setError(err instanceof Error ? err.message : 'load failed')
     }
-  }, [params, onAuthFail])
+  }, [date, kind, view, unreadOnly, escalatedOnly, symbol, q, isPrimary, onAuthFail])
+
+  const loadSession = useCallback(async () => {
+    try {
+      const d = await api<Json>(`/api/v1/alerts/session?date=${encodeURIComponent(date)}`)
+      setSessionEvents(d.items ?? [])
+    } catch { /* optional */ }
+  }, [date])
 
   const loadPrefs = useCallback(async () => {
-    try {
-      const data = await api<Json>('/api/v1/alerts/preferences')
-      setPrefs(data.preferences ?? {})
-    } catch (err) {
+    try { setPrefs((await api<Json>('/api/v1/alerts/preferences')).preferences ?? {}) } catch (err) {
       if (err instanceof ApiError && err.status === 401) onAuthFail()
     }
   }, [onAuthFail])
 
-  async function loadMore() {
-    if (items.length === 0) return
-    try {
-      const data = await api<Json>(`/api/v1/alerts?${params(Number(items[items.length - 1].id)).toString()}`)
-      setItems((prev) => [...prev, ...(data.items ?? [])])
-      setHasMore(Boolean(data.has_more))
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'load failed')
-    }
-  }
-
-  useEffect(() => { void load() }, [load])
+  useEffect(() => { void load(); void loadSession() }, [load, loadSession])
   useEffect(() => { void loadPrefs() }, [loadPrefs])
+  useEffect(() => { setStockDetail(null) }, [date, kind])
   const latestId = snapshot?.overview?.alert_summary?.latest?.id
   useEffect(() => { if (latestId !== undefined) void load() }, [latestId, load])
   useEffect(() => {
@@ -1604,99 +1681,149 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
     return () => window.clearInterval(t)
   }, [load])
 
+  function chooseKind(next: string) {
+    setKind(next)
+    if (next !== 'intraday' && next !== 'positional') setView('timeline')
+    else setView('stocks')
+  }
+
   async function markRead(id: number) {
     try {
-      await api(`/api/v1/alerts/${id}/read`, { method: 'POST', headers: { 'X-CSRF-Token': session.csrf } })
+      await api(`/api/v1/alerts/${id}/read`, { method: 'POST', headers })
       setItems((prev) => prev.map((it) => (Number(it.id) === id ? { ...it, read: true } : it)))
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'mark read failed')
-    }
+      if (isPrimary && view === 'stocks') void load()
+    } catch (err) { setError(err instanceof Error ? err.message : 'mark read failed') }
   }
 
   async function markAllRead() {
     setBusy(true)
     try {
-      await api('/api/v1/alerts/read-all', {
-        method: 'POST', headers: { 'X-CSRF-Token': session.csrf },
-        body: JSON.stringify({ kind: kind || null }),
-      })
+      await api('/api/v1/alerts/read-all', { method: 'POST', headers, body: JSON.stringify({ kind: kind || null }) })
       setInfo(`Marked ${kind || 'all'} alerts as read`)
       void load()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'read-all failed')
-    } finally { setBusy(false) }
+    } catch (err) { setError(err instanceof Error ? err.message : 'read-all failed') } finally { setBusy(false) }
   }
 
   async function togglePref(key: string, value: string) {
     try {
-      const res = await api<Json>('/api/v1/alerts/preferences', {
-        method: 'PUT', headers: { 'X-CSRF-Token': session.csrf },
-        body: JSON.stringify({ updates: { [key]: value } }),
-      })
+      const res = await api<Json>('/api/v1/alerts/preferences', { method: 'PUT', headers, body: JSON.stringify({ updates: { [key]: value } }) })
       setPrefs(res.preferences ?? {})
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'preference update failed')
-    }
+    } catch (err) { setError(err instanceof Error ? err.message : 'preference update failed') }
   }
 
   async function sendTest() {
     setBusy(true); setInfo(null)
     try {
-      await api('/api/v1/alerts/test-escalation', {
-        method: 'POST', headers: { 'X-CSRF-Token': session.csrf },
-      })
+      await api('/api/v1/alerts/test-escalation', { method: 'POST', headers })
       setInfo('Test escalation queued — check the inbox and Telegram (critical path)')
+    } catch (err) { setError(err instanceof Error ? err.message : 'test failed') } finally { setBusy(false) }
+  }
+
+  async function openStock(sym: string) {
+    try {
+      const d = await api<Json>(`/api/v1/alerts/stock/${encodeURIComponent(sym)}?date=${encodeURIComponent(date)}${kind ? `&kind=${encodeURIComponent(kind)}` : ''}`)
+      setStockDetail(d)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'test failed')
-    } finally { setBusy(false) }
-  }
-
-  function openAlert(a: Json) {
-    if (!a.read) void markRead(Number(a.id))
-    if (a.link && typeof a.link === 'object') onNavigate(a.link as Json)
-    else if (a.symbol) onNavigate({ page: 'market', symbol: a.symbol })
-  }
-
-  const groups = useMemo(() => {
-    const map = new Map<string, Json[]>()
-    for (const a of items) {
-      const day = istDay(a.ts) || 'unknown'
-      if (!map.has(day)) map.set(day, [])
-      map.get(day)!.push(a)
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'stock load failed')
     }
-    return Array.from(map.entries())
-  }, [items])
+  }
+
+  const filteredGroups = useMemo(() => {
+    const sym = symbol.trim().toUpperCase()
+    const needle = q.trim().toLowerCase()
+    return groups.filter((g: Json) => {
+      if (sym && !String(g.symbol).toUpperCase().includes(sym)) return false
+      if (needle && !(`${String(g.symbol)} ${String(g.latest_title || '')}`.toLowerCase().includes(needle))) return false
+      return true
+    })
+  }, [groups, symbol, q])
+
+  const scoreOption = useMemo(() => {
+    const series = (stockDetail?.score_series as Json[] | undefined) ?? []
+    return {
+      backgroundColor: 'transparent', tooltip: { trigger: 'axis' },
+      grid: { left: 45, right: 15, top: 24, bottom: 28 },
+      xAxis: { type: 'category', data: series.map((p: Json) => String(p.ts).slice(11, 16)), axisLabel: { color: '#94a3b8', fontSize: 10 } },
+      yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10 }, splitLine: { lineStyle: { color: '#1e293b' } } },
+      series: [{ name: 'Score', type: 'line', smooth: true, showSymbol: false, data: series.map((p: Json) => p.score), lineStyle: { color: '#38bdf8' }, areaStyle: { color: 'rgba(56,189,248,0.10)' } }],
+    }
+  }, [stockDetail])
+
+  const maxActivity = useMemo(() => {
+    let m = 0
+    for (const s of ((activity?.series as Json[] | undefined) ?? [])) {
+      for (const c of ((s.counts as number[] | undefined) ?? [])) m = Math.max(m, Number(c) || 0)
+    }
+    return Math.max(1, m)
+  }, [activity])
 
   const paperExitPref = String(prefs?.['telegram.paper_exits'] ?? 'off') === 'on'
 
   return (
     <div className="space-y-4">
-      <Card title={`Alerts (${items.length}${hasMore ? '+' : ''})`} right={
+      <ErrorBanner error={error} />
+      {info && <div className="rounded border border-emerald-700 bg-emerald-950/40 px-2 py-1 text-xs text-emerald-200">{info}</div>}
+
+      {sessionEvents.length > 0 && (
+        <Card title="Session timeline">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {sessionEvents.map((ev: Json) => (
+              <span key={Number(ev.id)} className="flex items-center gap-1.5 rounded border border-slate-700 bg-slate-950/60 px-2 py-1">
+                <span className="font-mono text-slate-400">{fmtTimeIst(ev.ts)}</span>
+                <span className="text-slate-200">{String(ev.title || '')}</span>
+              </span>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      <Card title="Alerts" right={
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <button disabled={busy} onClick={() => void markAllRead()}
-            className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800 disabled:opacity-40">Mark all read</button>
+          <button disabled={busy} onClick={() => void markAllRead()} className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800 disabled:opacity-40">Mark all read</button>
           <button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800">Refresh</button>
         </div>
       }>
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          {ALERT_KINDS.map((k) => (
-            <button key={k.id} onClick={() => setKind(k.id)}
-              className={`rounded px-2 py-1 text-xs ${kind === k.id ? 'bg-sky-600 text-white' : 'border border-slate-700 text-slate-300 hover:bg-slate-800'}`}>
+          <div className="flex overflow-hidden rounded border border-slate-700">
+            {PRIMARY_KINDS.map((k) => (
+              <button key={k.id} onClick={() => chooseKind(k.id)}
+                className={`px-3 py-1 text-sm ${kind === k.id ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
+                {k.label}
+              </button>
+            ))}
+          </div>
+          {isPrimary && (
+            <div className="flex overflow-hidden rounded border border-slate-700">
+              {(['stocks', 'timeline', 'activity'] as const).map((v) => (
+                <button key={v} onClick={() => setView(v)}
+                  className={`px-2 py-1 text-xs ${view === v ? 'bg-slate-700 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
+                  {v === 'stocks' ? 'By stock' : v === 'timeline' ? 'Timeline' : 'Activity'}
+                </button>
+              ))}
+            </div>
+          )}
+          {OTHER_KINDS.map((k) => (
+            <button key={k.id || 'all'} onClick={() => chooseKind(k.id)}
+              className={`rounded px-2 py-1 text-xs ${kind === k.id ? 'bg-slate-600 text-white' : 'border border-slate-700 text-slate-300 hover:bg-slate-800'}`}>
               {k.label}
             </button>
           ))}
-          <label className="ml-2 flex items-center gap-1 text-xs text-slate-300">
-            <input type="checkbox" checked={unreadOnly} onChange={(e) => setUnreadOnly(e.target.checked)} /> Unread
-          </label>
-          <label className="flex items-center gap-1 text-xs text-slate-300">
-            <input type="checkbox" checked={escalatedOnly} onChange={(e) => setEscalatedOnly(e.target.checked)} /> Escalated
-          </label>
-          <input value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} placeholder="Symbol"
-            className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs" />
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search text"
-            className="w-40 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs" />
         </div>
-        <div className="mb-3 flex flex-wrap items-center gap-3 rounded border border-slate-800 bg-slate-950/40 px-3 py-2 text-xs text-slate-300">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
+            className="rounded border border-slate-700 bg-slate-950 px-2 py-1" />
+          <button onClick={() => setDate(todayIst())} className="rounded border border-slate-700 px-2 py-1 text-slate-300 hover:bg-slate-800">Today</button>
+          <label className="flex items-center gap-1 text-slate-300"><input type="checkbox" checked={unreadOnly} onChange={(e) => setUnreadOnly(e.target.checked)} /> Unread</label>
+          {view === 'timeline' && (
+            <label className="flex items-center gap-1 text-slate-300"><input type="checkbox" checked={escalatedOnly} onChange={(e) => setEscalatedOnly(e.target.checked)} /> Escalated</label>
+          )}
+          <input value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} placeholder="Symbol"
+            className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search text"
+            className="w-40 rounded border border-slate-700 bg-slate-950 px-2 py-1" />
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-3 rounded border border-slate-800 bg-slate-950/40 px-3 py-2 text-xs text-slate-300">
           <span className="text-slate-500">Alert settings:</span>
           <label className="flex items-center gap-1">
             <input type="checkbox" checked={paperExitPref} disabled={!prefs}
@@ -1706,71 +1833,161 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
           <button disabled={busy} onClick={() => void sendTest()}
             className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800 disabled:opacity-40">Send test escalation</button>
         </div>
-        <ErrorBanner error={error} />
-        {info && <div className="mb-2 rounded border border-emerald-700 bg-emerald-950/40 px-2 py-1 text-xs text-emerald-200">{info}</div>}
-        {items.length === 0 ? <div className="text-sm text-slate-500">No alerts yet.</div> : (
-          <div className="space-y-4">
-            {groups.map(([day, rows]) => (
-              <div key={day}>
-                <div className="mb-1 flex items-center justify-between text-xs text-slate-400">
-                  <span className="font-semibold text-slate-300">{day === 'unknown' ? 'Unknown date' : fmtDateIst(day)}</span>
-                  <span>{rows.length} alert{rows.length === 1 ? '' : 's'}</span>
-                </div>
-                <div className="space-y-2">
-                  {rows.map((a: Json) => {
-                    const bodyText = String(a.body_text || '')
-                    const long = bodyText.split('\n').length > 6 || bodyText.length > 420
-                    const expanded = Boolean(expandedIds[Number(a.id)])
-                    return (
-                      <div key={Number(a.id)}
-                        className={`rounded border bg-slate-900/70 p-3 ${alertBorderClass(String(a.priority), Boolean(a.read))}`}>
-                        <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
-                          <Pill className={alertPriorityClass(String(a.priority))}>{String(a.priority)}</Pill>
-                          <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">{String(a.kind)}</Pill>
-                          {a.telegram_forward && (a.telegram_sent
-                            ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">Telegram sent</Pill>
-                            : <Pill className="bg-rose-500/15 text-rose-300 ring-rose-500/30">Telegram failed</Pill>)}
-                          <span className="font-mono text-slate-400">{fmtTimeIst(a.ts)}</span>
-                          {a.symbol && (
-                            <button onClick={() => onNavigate({ page: 'market', symbol: a.symbol })}
-                              className="rounded bg-sky-500/10 px-1.5 py-0.5 text-sky-300 ring-1 ring-inset ring-sky-500/30 hover:bg-sky-500/20">
-                              {String(a.symbol)}
-                            </button>
-                          )}
-                          {Number(a.dup_count) > 1 && (
-                            <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">×{Number(a.dup_count)} duplicates</Pill>
-                          )}
-                          {!a.read && <span className="ml-auto h-2 w-2 rounded-full bg-sky-400" />}
-                        </div>
-                        <div className={`text-sm font-semibold ${a.read ? 'text-slate-400' : 'text-slate-100'}`}>{String(a.title || '')}</div>
-                        <div className={`mt-1 whitespace-pre-wrap text-xs text-slate-300 ${long && !expanded ? 'max-h-24 overflow-hidden' : ''}`}>{bodyText}</div>
-                        {long && (
-                          <button onClick={() => setExpandedIds((prev) => ({ ...prev, [Number(a.id)]: !expanded }))}
-                            className="mt-1 text-[11px] text-sky-400 hover:underline">{expanded ? 'Show less' : 'Show more'}</button>
-                        )}
-                        <div className="mt-2 flex flex-wrap gap-2 text-xs">
-                          {!a.read && (
-                            <button onClick={() => void markRead(Number(a.id))}
-                              className="rounded border border-slate-700 px-2 py-0.5 hover:bg-slate-800">Mark read</button>
-                          )}
-                          {(a.link || a.symbol) && (
-                            <button onClick={() => openAlert(a)}
-                              className="rounded border border-slate-700 px-2 py-0.5 hover:bg-slate-800">Open</button>
-                          )}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            ))}
-            {hasMore && (
-              <button onClick={() => void loadMore()}
-                className="rounded border border-slate-700 px-3 py-1 text-xs text-slate-300 hover:bg-slate-800">Load more</button>
-            )}
-          </div>
-        )}
       </Card>
+
+      {isPrimary && view === 'stocks' && (
+        <Card title={`Stocks alerted · ${kind} · ${date} (${filteredGroups.length})`}>
+          {filteredGroups.length === 0 ? <div className="text-sm text-slate-500">No {kind} alerts for this date.</div> : (
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {filteredGroups.map((g: Json) => {
+                const series = (g.score_series as Json[] | undefined) ?? []
+                const scores = series.map((p: Json) => Number(p.score)).filter((v: number) => Number.isFinite(v))
+                const delta = g.score_delta
+                return (
+                  <button key={String(g.symbol)} onClick={() => void openStock(String(g.symbol))}
+                    className="rounded border border-slate-800 bg-slate-950/50 p-3 text-left hover:border-slate-600">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 text-base font-semibold text-slate-100">
+                        {String(g.symbol)}
+                        {Number(g.unread) > 0 && <span className="h-2 w-2 rounded-full bg-sky-400" />}
+                      </span>
+                      <span className="flex items-center gap-1 text-xs">
+                        <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">{String(g.count)} alerts</Pill>
+                        <Pill className={alertPriorityClass(String(g.highest_priority || 'LOW'))}>{String(g.highest_priority || '—')}</Pill>
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-xs text-slate-400">
+                      <span>latest score <b className="text-slate-100">{fmtNum(g.latest_score, 1)}</b>
+                        {delta !== null && delta !== undefined && (
+                          <span className={Number(delta) >= 0 ? ' ml-1 text-emerald-400' : ' ml-1 text-rose-400'}>
+                            {Number(delta) >= 0 ? '▲' : '▼'} {fmtNum(Math.abs(Number(delta)), 1)}
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono">{fmtTimeIst(g.last_ts).slice(0, 5)}</span>
+                    </div>
+                    <div className="mt-1"><Sparkline points={scores} /></div>
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {((g.setups as string[] | undefined) ?? []).map((sv) => (
+                        <span key={sv} className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300">{sv}</span>
+                      ))}
+                    </div>
+                    <div className="mt-1 truncate text-xs text-slate-400">{String(g.latest_title || '')}</div>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </Card>
+      )}
+
+      {stockDetail && isPrimary && view === 'stocks' && (
+        <Card title={`${String(stockDetail.symbol)} · ${date} · ${kind}`} right={
+          <button onClick={() => setStockDetail(null)} className="rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800">Close</button>
+        }>
+          <div className="mb-3">
+            {((stockDetail.score_series as Json[] | undefined) ?? []).length > 0
+              ? <EChart option={scoreOption} height={220} />
+              : <div className="text-xs text-slate-500">No analysis score series captured for this stock/date.</div>}
+          </div>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <div className="space-y-2">
+              <div className="text-xs uppercase tracking-wider text-slate-500">Alerts ({Number(stockDetail.count)})</div>
+              {((stockDetail.alerts as Json[] | undefined) ?? []).map((a: Json) => (
+                <AlertItemCard key={Number(a.id)} a={a} onMarkRead={markRead} onNavigate={onNavigate}
+                  expanded={Boolean(expandedIds[Number(a.id)])} onToggle={() => setExpandedIds((prev) => ({ ...prev, [Number(a.id)]: !prev[Number(a.id)] }))} />
+              ))}
+            </div>
+            <div>
+              <div className="mb-1 text-xs uppercase tracking-wider text-slate-500">Related paper trades</div>
+              {((stockDetail.trades as Json[] | undefined) ?? []).length === 0 ? (
+                <div className="text-xs text-slate-500">No paper trades for this symbol.</div>
+              ) : (
+                <table className="w-full text-xs">
+                  <thead className="text-left text-slate-500"><tr><th className="py-1">Exit</th><th>Strategy</th><th>P&amp;L</th><th>Reason</th></tr></thead>
+                  <tbody>
+                    {(stockDetail.trades as Json[]).slice(0, 10).map((t: Json, i: number) => (
+                      <tr key={i} className="border-t border-slate-800/60">
+                        <td className="py-1 text-slate-400">{fmtIst(t.exit_iso ?? t.entry_iso).slice(-8)}</td>
+                        <td>{String(t.strategy)}</td>
+                        <td className={(t.pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(t.pnl, 2)}</td>
+                        <td>{String(t.exit_reason ?? '—')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {isPrimary && view === 'activity' && (
+        <Card title={`Alert activity · ${kind} · ${date} (15-minute buckets)`}>
+          {!activity || ((activity.series as Json[] | undefined) ?? []).length === 0 ? (
+            <div className="text-sm text-slate-500">No activity for this date.</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="text-[10px]">
+                <thead>
+                  <tr>
+                    <th className="sticky left-0 bg-slate-900 px-2 py-1 text-left text-slate-400">Symbol</th>
+                    {((activity.buckets as string[] | undefined) ?? []).map((b) => (
+                      <th key={b} className="px-0.5 font-mono font-normal text-slate-500">{b.slice(0, 2)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {((activity.series as Json[] | undefined) ?? []).map((s: Json) => (
+                    <tr key={String(s.symbol)}>
+                      <td className="sticky left-0 bg-slate-900 px-2 py-0.5 text-slate-200">{String(s.symbol)}</td>
+                      {((s.counts as number[] | undefined) ?? []).map((c: number, i: number) => {
+                        const intensity = Math.min(1, Number(c) / maxActivity)
+                        return (
+                          <td key={i} title={`${String(s.symbol)} ${String((activity.buckets as string[])[i])}: ${c}`}
+                            className="h-4 w-3 text-center font-mono text-slate-900"
+                            style={{ background: c > 0 ? `rgba(56,189,248,${0.15 + 0.75 * intensity})` : '#0f172a' }}>
+                            {c > 0 ? c : ''}
+                          </td>
+                        )
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {(view === 'timeline' || !isPrimary) && (
+        <Card title={`Timeline${kind ? ` · ${kind}` : ''} · ${date} (${items.length})`}>
+          {items.length === 0 ? <div className="text-sm text-slate-500">No alerts for this filter.</div> : (
+            <div className="space-y-2">
+              {(() => {
+                const map = new Map<string, Json[]>()
+                for (const a of items) {
+                  const day = istDay(a.ts) || 'unknown'
+                  if (!map.has(day)) map.set(day, [])
+                  map.get(day)!.push(a)
+                }
+                return Array.from(map.entries()).map(([day, rows]) => (
+                  <div key={day}>
+                    <div className="mb-1 text-xs font-semibold text-slate-300">{day === 'unknown' ? 'Unknown date' : fmtDateIst(day)} · {rows.length}</div>
+                    <div className="space-y-2">
+                      {rows.map((a: Json) => (
+                        <AlertItemCard key={Number(a.id)} a={a} onMarkRead={markRead} onNavigate={onNavigate}
+                          expanded={Boolean(expandedIds[Number(a.id)])}
+                          onToggle={() => setExpandedIds((prev) => ({ ...prev, [Number(a.id)]: !prev[Number(a.id)] }))} />
+                      ))}
+                    </div>
+                  </div>
+                ))
+              })()}
+            </div>
+          )}
+        </Card>
+      )}
     </div>
   )
 }
@@ -2324,6 +2541,176 @@ function WeightsPage({ session, snapshot, onAuthFail }: {
   )
 }
 
+function FiiFlowChart({ last5 }: { last5: Json[] }) {
+  const option = useMemo(() => ({
+    backgroundColor: 'transparent', tooltip: { trigger: 'axis' },
+    legend: { top: 0, textStyle: { color: '#cbd5e1', fontSize: 11 } },
+    grid: { left: 55, right: 15, top: 26, bottom: 26 },
+    xAxis: { type: 'category', data: last5.map((r: Json) => String(r.date).slice(5)), axisLabel: { color: '#94a3b8', fontSize: 10 } },
+    yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10 }, splitLine: { lineStyle: { color: '#1e293b' } } },
+    series: [
+      { name: 'FII cash', type: 'bar', data: last5.map((r: Json) => r.fii_cash ?? null), itemStyle: { color: '#f87171' } },
+      { name: 'DII cash', type: 'bar', data: last5.map((r: Json) => r.dii_cash ?? null), itemStyle: { color: '#34d399' } },
+    ],
+  }), [last5])
+  return last5.length > 0 ? <EChart option={option} height={220} /> : <div className="text-xs text-slate-500">No 5-day FII/DII series.</div>
+}
+
+function DailySection({ doc }: { doc: Json }) {
+  const sections = (doc.sections as Json | undefined) ?? {}
+  const fii = sections.fii_dii_activity as Json | undefined
+  const participant = sections.fo_participant_oi as Json | undefined
+  const sector = sections.sector_performance as Json | undefined
+  const idx = sections.index_returns as Json | undefined
+  const options = (doc.options_internals as Json | undefined) ?? {}
+  const indices = ((doc.market as Json | undefined)?.indices as Json[] | undefined) ?? []
+  const pRows = ((participant?.last5 as Json[] | undefined) ?? [])[0] as Json | undefined
+  const pNames = pRows ? Object.keys(pRows).filter((k) => k !== 'date') : []
+  return (
+    <section id={`daily-${String(doc.date)}`} className="space-y-3">
+      <Card title={`${fmtDateIst(String(doc.date))} · Day info`} right={<span className="text-xs text-slate-500">generated {fmtIst(String(doc.generated_at ?? ''))}</span>}>
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:grid-cols-6">
+          {indices.map((i: Json) => (
+            <KV key={String(i.symbol)} label={String(i.symbol)} value={`${fmtNum(i.spot, 2)} · exp ${String(i.expiry ?? '—')} · IV ${fmtNum(i.atm_iv, 2)} · PCR ${fmtNum(i.live_pcr, 2)}`} />
+          ))}
+        </div>
+      </Card>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card title="FII / DII flows">
+          {!fii ? <div className="text-sm text-slate-500">No FII/DII data.</div> : (
+            <>
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
+                <KV label="Date" value={fii.date} />
+                <KV label="FII cash (₹ Cr)" value={fii.fii_cash_net} />
+                <KV label="DII cash (₹ Cr)" value={fii.dii_cash_net} />
+                <KV label="5d FII cash (₹ Cr)" value={fii.fii_cash_5d_sum} />
+                <KV label="FII index fut (₹ Cr)" value={fii.fii_index_fut_net} />
+                <KV label="FII index opt (₹ Cr)" value={fii.fii_index_opt_net} />
+                <KV label="Cash bias" value={fii.bias_cash} />
+                <KV label="Index fut bias" value={fii.bias_index_fut} />
+                <KV label="Stock fut / opt" value={`${fmtValue(fii.fii_stock_fut_net)} / ${fmtValue(fii.fii_stock_opt_net)}`} />
+              </div>
+              <div className="mt-2"><FiiFlowChart last5={(fii.last5 as Json[] | undefined) ?? []} /></div>
+            </>
+          )}
+        </Card>
+        <Card title={`Participant-wise OI${pRows?.date ? ` · ${String(pRows.date)}` : ''}`}>
+          {!pRows ? <div className="text-sm text-slate-500">No participant OI data.</div> : (
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs uppercase text-slate-500"><tr><th className="py-1">Participant</th><th>Net</th><th>Long</th><th>Short</th></tr></thead>
+              <tbody>
+                {pNames.map((name) => {
+                  const val = pRows[name] as Json
+                  return (
+                    <tr key={name} className="border-t border-slate-800/60">
+                      <td className="py-1">{name}</td>
+                      <td className={Number(val?.Net) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtNum(val?.Net, 0)}</td>
+                      <td>{fmtNum(val?.Long, 0)}</td><td>{fmtNum(val?.Short, 0)}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          )}
+        </Card>
+        <Card title="Sector performance">
+          {!sector ? <div className="text-sm text-slate-500">No sector data.</div> : (
+            <div className="grid gap-4 md:grid-cols-2">
+              {(['top_gainers', 'top_losers'] as const).map((key) => (
+                <div key={key}>
+                  <div className="mb-1 text-xs uppercase text-slate-500">{key.replace('_', ' ')}</div>
+                  {((sector[key] as Json[] | undefined) ?? []).map((r: Json) => (
+                    <div key={String(r.name)} className="flex justify-between border-t border-slate-800/60 py-0.5 text-xs">
+                      <span>{String(r.name)}</span>
+                      <span className={Number(r.chg) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{Number(r.chg) >= 0 ? '+' : ''}{fmtNum(r.chg, 2)}%</span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+              <div className="text-[11px] text-slate-500">Advancing {fmtValue(sector.advancing)} · Declining {fmtValue(sector.declining)} of {fmtValue(sector.total_sectors)} sectors</div>
+            </div>
+          )}
+        </Card>
+        <Card title="Index returns & options internals">
+          {idx && (
+            <div className="mb-2 grid gap-3 md:grid-cols-2">
+              {(['top_gainers', 'top_losers'] as const).map((key) => (
+                <div key={key}>
+                  <div className="mb-1 text-xs uppercase text-slate-500">{key.replace('_', ' ')}</div>
+                  {((idx[key] as Json[] | undefined) ?? []).slice(0, 5).map((r: Json) => (
+                    <div key={String(r.name)} className="flex justify-between border-t border-slate-800/60 py-0.5 text-xs">
+                      <span>{String(r.name)}</span>
+                      <span className={Number(r.chg_pct) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{Number(r.chg_pct) >= 0 ? '+' : ''}{fmtNum(r.chg_pct, 2)}%</span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+          {Object.keys(options).length > 0 && (
+            <table className="w-full text-xs">
+              <thead className="text-left uppercase text-slate-500"><tr><th className="py-1">Index</th><th>Spot</th><th>ATM IV</th><th>Straddle</th><th>PCR</th><th>Max pain</th></tr></thead>
+              <tbody>
+                {Object.entries(options).map(([sym, v]) => (
+                  <tr key={sym} className="border-t border-slate-800/60">
+                    <td className="py-0.5">{sym}</td><td>{fmtNum((v as Json).spot, 2)}</td>
+                    <td>{fmtNum((v as Json).atm_iv, 2)}</td><td>{fmtNum((v as Json).atm_straddle, 1)}</td>
+                    <td>{fmtNum((v as Json).live_pcr, 3)}</td><td>{fmtNum((v as Json).max_pain, 0)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {!idx && Object.keys(options).length === 0 && <div className="text-sm text-slate-500">No index/options data.</div>}
+        </Card>
+      </div>
+      <details className="text-xs text-slate-500">
+        <summary className="cursor-pointer">Raw day data (sources: {((doc.sources as Json[] | undefined) ?? []).map((s: Json) => `${String(s.name)}${s.ok ? '' : ' ✗'}`).join(', ')})</summary>
+        <pre className="mt-1 max-h-64 overflow-auto rounded bg-slate-950 p-2 text-[10px] text-slate-400">{JSON.stringify(doc, null, 2)}</pre>
+      </details>
+    </section>
+  )
+}
+
+function DailyPage({ onAuthFail }: { onAuthFail: () => void }) {
+  const [docs, setDocs] = useState<Json[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const list = await api<Json>('/api/v1/daily')
+      const dates = ((list.dates as string[] | undefined) ?? []).slice(0, 7)
+      const loaded = await Promise.all(dates.map((d) => api<Json>(`/api/v1/daily/${encodeURIComponent(d)}`)))
+      setDocs(loaded)
+      setError(null)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'load failed')
+    } finally { setLoading(false) }
+  }, [onAuthFail])
+  useEffect(() => { void load() }, [load])
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-semibold text-slate-200">Day Info</span>
+        {docs.map((d: Json) => (
+          <a key={String(d.date)} href={`#daily-${String(d.date)}`}
+            className="rounded border border-slate-700 px-2 py-0.5 text-xs text-slate-300 hover:bg-slate-800">{String(d.date)}</a>
+        ))}
+        <button onClick={() => void load()} className="ml-auto rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800">Refresh</button>
+      </div>
+      <ErrorBanner error={error} />
+      {loading && docs.length === 0 ? <div className="text-sm text-slate-400">Loading day info…</div> : null}
+      {!loading && docs.length === 0 ? (
+        <div className="text-sm text-slate-500">No day data yet — written by the EOD post-market run (~16:30 IST).</div>
+      ) : docs.map((doc: Json) => <DailySection key={String(doc.date)} doc={doc} />)}
+    </div>
+  )
+}
+
 export default function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [checking, setChecking] = useState(true)
@@ -2398,6 +2785,7 @@ export default function App() {
         {tab === 'decisions' && <DecisionsPage onAuthFail={onAuthFail} />}
         {tab === 'alerts' && <AlertsPage session={session} snapshot={snapshot} onAuthFail={onAuthFail} onNavigate={onAlertNavigate} />}
         {tab === 'research' && <ResearchPage onAuthFail={onAuthFail} />}
+        {tab === 'daily' && <DailyPage onAuthFail={onAuthFail} />}
         {tab === 'risk' && <RiskPage snapshot={snapshot} />}
         {tab === 'ops' && <OpsPage snapshot={snapshot} onAuthFail={onAuthFail} />}
         {tab === 'weights' && <WeightsPage session={session} snapshot={snapshot} onAuthFail={onAuthFail} />}

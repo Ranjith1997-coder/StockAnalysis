@@ -57,6 +57,12 @@ from lib.alerts import (
 )
 from services.ui.read_models import (
     build_snapshot,
+    get_alert_stock,
+    get_alerts_activity,
+    get_alerts_grouped,
+    get_alerts_session,
+    get_daily,
+    get_daily_dates,
     get_latest_signals,
     get_alerts,
     get_alerts_preferences,
@@ -583,6 +589,59 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
     async def alerts_summary_route(request: Request,
                                    session: Session = Depends(current_session)):
         return await _read(get_alerts_summary, _settings(request))
+
+    @app.get("/api/v1/alerts/grouped")
+    async def alerts_grouped_route(request: Request, date: str | None = None,
+                                   kind: str | None = None, unread: bool = False,
+                                   session: Session = Depends(current_session)):
+        try:
+            return await run_in_threadpool(get_alerts_grouped, _settings(request),
+                                           date_str=date, kind=kind, unread=unread)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/v1/alerts/stock/{symbol}")
+    async def alerts_stock_route(symbol: str, request: Request,
+                                 date: str | None = None, kind: str | None = None,
+                                 session: Session = Depends(current_session)):
+        try:
+            return await run_in_threadpool(get_alert_stock, _settings(request), symbol,
+                                           date_str=date, kind=kind)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/v1/alerts/activity")
+    async def alerts_activity_route(request: Request, date: str | None = None,
+                                    kind: str | None = None,
+                                    bucket_minutes: int = Query(15, ge=5, le=60),
+                                    session: Session = Depends(current_session)):
+        try:
+            return await run_in_threadpool(get_alerts_activity, _settings(request),
+                                           date_str=date, kind=kind,
+                                           bucket_minutes=bucket_minutes)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/v1/alerts/session")
+    async def alerts_session_route(request: Request, date: str | None = None,
+                                   session: Session = Depends(current_session)):
+        try:
+            return await run_in_threadpool(get_alerts_session, _settings(request),
+                                           date_str=date)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/v1/daily")
+    async def daily_dates(request: Request, session: Session = Depends(current_session)):
+        return await _read(get_daily_dates, _settings(request))
+
+    @app.get("/api/v1/daily/{date}")
+    async def daily_doc(date: str, request: Request,
+                        session: Session = Depends(current_session)):
+        doc = await _read(get_daily, _settings(request), date)
+        if doc is None:
+            raise HTTPException(404, "no daily info for this date")
+        return doc
 
     @app.get("/api/v1/alerts/preferences")
     async def alerts_preferences_get(request: Request,

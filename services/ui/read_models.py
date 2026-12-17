@@ -24,12 +24,17 @@ import pandas as pd
 import common.constants as constant
 from lib.logging_util import get_logger
 from lib.alerts import (
+    alerts_activity,
+    alerts_grouped,
+    alerts_session,
+    alerts_stock,
     alerts_summary,
     default_db_path as alerts_db_path,
     get_preferences as get_alert_preferences,
     html_to_text,
     list_alerts,
 )
+from lib.daily_info import list_daily_dates, load_daily_info
 from services.paper_trading.models import (
     ACCOUNT_KEY,
     POSITIONS_OPEN_KEY,
@@ -977,3 +982,111 @@ def get_latest_signals(redis, settings: Settings) -> dict:
     items = sorted(seen.values(),
                    key=lambda it: (it["symbol"], 0 if it["mode"] == "intraday" else 1))
     return {"schema_version": SCHEMA_VERSION, "count": len(items), "items": items}
+
+
+def _score_series_for(settings: Settings, symbol: str, date_str: str,
+                      max_points: int = 80) -> list[dict]:
+    folder = Path(settings.data_dir) / "analysis_history" / str(symbol).upper() / date_str
+    if not folder.exists():
+        return []
+    points: list[dict] = []
+    for file in sorted(folder.glob("*.parquet")):
+        try:
+            frame = pd.read_parquet(file)
+        except Exception as exc:
+            logger.debug("[ui-read] score series file unreadable %s: %s", file, exc)
+            continue
+        for rec in frame.to_dict("records"):
+            if rec.get("result") != "SUCCESS":
+                continue
+            try:
+                sr = json.loads(rec.get("score_result_json") or "{}")
+            except (ValueError, TypeError) as exc:
+                logger.debug("[ui-read] bad score_result_json in %s: %s", file, exc)
+                continue
+            if not isinstance(sr, dict) or sr.get("total_score") is None:
+                continue
+            ts = rec.get("ts")
+            ts_str = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
+            shadow = sr.get("shadow") if isinstance(sr.get("shadow"), dict) else None
+            try:
+                score = float(sr["total_score"])
+            except (TypeError, ValueError) as exc:
+                logger.debug("[ui-read] bad total_score in %s: %s", file, exc)
+                continue
+            points.append({"ts": ts_str, "score": score,
+                           "priority": sr.get("priority"),
+                           "shadow_score": shadow.get("total_score") if shadow else None})
+    points.sort(key=lambda p: p["ts"])
+    if len(points) > max_points:
+        step = max(1, len(points) // max_points)
+        points = points[::step]
+    return points
+
+
+def get_alerts_grouped(settings: Settings, date_str: str | None = None,
+                       kind: str | None = None, unread: bool = False) -> dict:
+    day = _validate_day(date_str)
+    db = alerts_db_path(settings.data_dir)
+    data = alerts_grouped(db, day, kind=kind or None, unread=unread)
+    for group in data["groups"]:
+        series = _score_series_for(settings, group["symbol"], day)
+        if series:
+            group["score_series"] = series
+            group["latest_score"] = series[-1]["score"]
+            group["first_score"] = series[0]["score"]
+            group["score_delta"] = round(series[-1]["score"] - series[0]["score"], 2)
+        else:
+            group["score_series"] = []
+            if group.get("latest_score") is not None and group.get("first_score") is not None:
+                group["score_delta"] = round(group["latest_score"] - group["first_score"], 2)
+    return {"schema_version": SCHEMA_VERSION, "date": day, "kind": kind,
+            "count": data["count"], "groups": data["groups"]}
+
+
+def get_alert_stock(settings: Settings, symbol: str, date_str: str | None = None,
+                    kind: str | None = None) -> dict:
+    day = _validate_day(date_str)
+    db = alerts_db_path(settings.data_dir)
+    data = alerts_stock(db, symbol, day, kind=kind or None)
+    series = _score_series_for(settings, data["symbol"], day)
+    try:
+        trades = get_trades(settings, limit=30, symbol=data["symbol"])["items"]
+    except Exception as exc:
+        logger.debug("[ui-read] trades for alert stock failed: %s", exc)
+        trades = []
+    return {"schema_version": SCHEMA_VERSION, "date": day, "symbol": data["symbol"],
+            "count": data["count"], "alerts": data["items"],
+            "score_series": series, "trades": trades[:20]}
+
+
+def get_alerts_activity(settings: Settings, date_str: str | None = None,
+                        kind: str | None = None, bucket_minutes: int = 15) -> dict:
+    day = _validate_day(date_str)
+    data = alerts_activity(alerts_db_path(settings.data_dir), day,
+                           kind=kind or None, bucket_minutes=bucket_minutes)
+    data["schema_version"] = SCHEMA_VERSION
+    data["date"] = day
+    return data
+
+
+def get_alerts_session(settings: Settings, date_str: str | None = None) -> dict:
+    day = _validate_day(date_str)
+    data = alerts_session(alerts_db_path(settings.data_dir), day)
+    data["schema_version"] = SCHEMA_VERSION
+    data["date"] = day
+    return data
+
+
+def get_daily_dates(settings: Settings) -> dict:
+    dates = list_daily_dates(settings.data_dir)
+    return {"schema_version": SCHEMA_VERSION, "dates": dates, "count": len(dates)}
+
+
+def get_daily(settings: Settings, date_str: str) -> dict | None:
+    day = _validate_day(date_str)
+    doc = load_daily_info(settings.data_dir, day)
+    if doc is None:
+        return None
+    doc.setdefault("schema_version", SCHEMA_VERSION)
+    return doc

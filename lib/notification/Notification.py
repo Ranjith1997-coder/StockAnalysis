@@ -139,17 +139,17 @@ class TELEGRAM_NOTIFICATIONS:
     @classmethod
     def send_notification(cls, message, parse_mode=None, symbol=None, *,
                           alert_kind=None, priority=None, action_required=False,
-                          title=None, link=None, message_type="general"):
+                          title=None, link=None, message_type="general", meta=None):
         if not cls.is_production and not cls.dev_notify:
             return
 
         # Primary: Redis stream → notification-service
         chat_type = "intraday" if cls.is_intraday else "positional"
         extra = None
-        if alert_kind or priority or action_required or title or link:
+        if alert_kind or priority or action_required or title or link or meta:
             extra = {"alert_kind": alert_kind, "priority": priority,
                      "action_required": "1" if action_required else "0",
-                     "alert_title": title, "link_json": link}
+                     "alert_title": title, "link_json": link, "meta_json": meta}
         if _notify_via_redis(chat_type, message, parse_mode, message_type=message_type,
                              symbol=symbol, extra=extra):
             return True
@@ -224,15 +224,16 @@ class TELEGRAM_NOTIFICATIONS:
     @classmethod
     def send_live_options_notification(cls, message, parse_mode="HTML", symbol=None,
                                        alert_kind=None, priority=None,
-                                       action_required=False, title=None, link=None):
+                                       action_required=False, title=None, link=None,
+                                       meta=None):
         if not cls.is_production and not cls.dev_notify:
             return
 
         extra = None
-        if alert_kind or priority or action_required or title or link:
+        if alert_kind or priority or action_required or title or link or meta:
             extra = {"alert_kind": alert_kind, "priority": priority,
                      "action_required": "1" if action_required else "0",
-                     "alert_title": title, "link_json": link}
+                     "alert_title": title, "link_json": link, "meta_json": meta}
         # Primary: Redis stream
         if _notify_via_redis("live_options", message, parse_mode,
                              message_type="live_options", symbol=symbol, extra=extra):
@@ -272,7 +273,8 @@ class TELEGRAM_NOTIFICATIONS:
 
 def notify_alert(message, *, kind="intraday", priority="MEDIUM", symbol=None,
                  action_required=False, title=None, link=None,
-                 message_type="general", parse_mode="HTML", chat_type=None) -> bool:
+                 message_type="general", parse_mode="HTML", chat_type=None,
+                 meta=None) -> bool:
     """Structured alert helper: writes extra routing fields to notification:jobs.
 
     The alert hub (notification-service) classifies/persists and forwards to
@@ -289,6 +291,7 @@ def notify_alert(message, *, kind="intraday", priority="MEDIUM", symbol=None,
         "action_required": "1" if action_required else "0",
         "alert_title": title,
         "link_json": link,
+        "meta_json": meta,
     }
     if _notify_via_redis(chat_type, message, parse_mode, message_type=message_type,
                          symbol=symbol, extra=extra):

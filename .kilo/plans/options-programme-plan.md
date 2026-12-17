@@ -203,6 +203,20 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-17 — **Alerting + Day Info revamp (R1–R4) implemented**:
+  (R1) alerts: new `session` kind (never Telegram), structured meta
+  (score/setup/direction; DB migration), grouped/stock/activity/session
+  queries + APIs; orchestrator "Intraday analysis started" / "EOD started" /
+  "Post-market report ready" as session alerts; paper meta;
+  (R2) Alerts tab revamp: Intraday|Positional toggle, By stock cards
+  (sparkline, score delta, setup chips, drawer with score timeline chart,
+  alerts, related trades), Timeline, Activity 15-min heatmap, session timeline
+  strip, richer cards; (R3) `lib/daily_info.py` persists post-market outputs
+  (FII/DII, participant OI, sectors, index returns) + options-at-close into
+  `data/daily_info/{date}.json`, hook in EOD pipeline, `/api/v1/daily` APIs;
+  (R4) Day Info tab: date-divided sections with FII/DII 5-day bars,
+  participant OI table, sectors, index returns, options internals, raw data.
+  Tests: `test_alerts_revamp.py` (5); React bundle rebuilt.
 - 2026-12-17 — **UI-2 implemented**: `lib/config_store.py` (versioned weights
   docs, drafts, validation incl. reserved-zero keys/threshold ordering, shadow,
   activate/rollback, acks, YAML mirror); `common/scoring.py` applies active

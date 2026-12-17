@@ -25,7 +25,7 @@ from lib.logging_util import get_logger
 logger = get_logger("alerts")
 
 IST = ZoneInfo("Asia/Kolkata")
-KINDS = ("system", "paper", "live_options", "positional", "intraday")
+KINDS = ("system", "session", "paper", "live_options", "positional", "intraday")
 PRIORITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 _PRIORITY_RANK = {p: i for i, p in enumerate(PRIORITIES)}
 TELEGRAM_MODES = ("all", "critical", "off")
@@ -51,7 +51,10 @@ CREATE TABLE IF NOT EXISTS alerts (
   telegram_error    TEXT,
   dedupe_hash       TEXT,
   dup_count         INTEGER NOT NULL DEFAULT 1,
-  read              INTEGER NOT NULL DEFAULT 0
+  read              INTEGER NOT NULL DEFAULT 0,
+  score             REAL,
+  setup             TEXT,
+  direction         TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_ts ON alerts(ts DESC);
 CREATE INDEX IF NOT EXISTS idx_alerts_kind_read ON alerts(kind, read, ts DESC);
@@ -101,6 +104,10 @@ def connect(db_path: str | Path, *, read_only: bool = False,
 def init_db(db_path: str | Path) -> None:
     with closing(connect(db_path)) as conn:
         conn.executescript(_SCHEMA)
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(alerts)")}
+        for col, ctype in (("score", "REAL"), ("setup", "TEXT"), ("direction", "TEXT")):
+            if col not in cols:
+                conn.execute(f"ALTER TABLE alerts ADD COLUMN {col} {ctype}")
         conn.commit()
 
 
@@ -220,9 +227,24 @@ def classify_alert(fields: dict, now: datetime | None = None) -> dict:
     symbol = str(fields.get("symbol") or "").strip() or None
     text_l = body_text.lower()
 
-    explicit_kind = str(fields.get("alert_kind") or "").strip().lower()
+    meta: dict = {}
+    raw_meta = fields.get("meta_json")
+    if isinstance(raw_meta, str) and raw_meta:
+        try:
+            parsed_meta = json.loads(raw_meta)
+            if isinstance(parsed_meta, dict):
+                meta = parsed_meta
+        except (ValueError, TypeError) as exc:
+            logger.debug("[alerts] bad meta_json: %s", exc)
+    elif isinstance(raw_meta, dict):
+        meta = raw_meta
+
+    explicit_kind = str(fields.get("alert_kind") or meta.get("alert_kind") or "").strip().lower()
     if explicit_kind in KINDS:
         kind = explicit_kind
+    elif any(w in text_l for w in ("analysis started", "post-market report ready",
+                                    "premarket report ready", "session started")):
+        kind = "session"
     elif source in ("crash", "stale_data", "startup", "shutdown"):
         kind = "system"
     elif chat_type == "live_options":
@@ -242,9 +264,11 @@ def classify_alert(fields: dict, now: datetime | None = None) -> dict:
     else:
         kind = "intraday"
 
-    explicit_priority = str(fields.get("priority") or "").strip().upper()
+    explicit_priority = str(fields.get("priority") or meta.get("priority") or "").strip().upper()
     if explicit_priority in PRIORITIES:
         priority = explicit_priority
+    elif kind == "session":
+        priority = "INFO"
     elif source == "crash":
         priority = "CRITICAL"
     elif source == "stale_data":
@@ -288,6 +312,22 @@ def classify_alert(fields: dict, now: datetime | None = None) -> dict:
     for key in ("alert_kind", "priority", "alert_title"):
         if fields.get(key):
             payload[key] = str(fields[key])
+    if meta:
+        payload["meta"] = meta
+    score = meta.get("score", fields.get("score"))
+    try:
+        score = float(score) if score not in (None, "") else None
+    except (TypeError, ValueError):
+        score = None
+    if score is None:
+        match = re.search(r"score\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)", text_l)
+        if match:
+            try:
+                score = float(match.group(1))
+            except ValueError:
+                score = None
+    setup = meta.get("setup") or fields.get("setup") or None
+    direction = meta.get("direction") or fields.get("direction") or None
     return {
         "ts": _parse_ts(fields.get("timestamp"), now),
         "kind": kind,
@@ -301,6 +341,9 @@ def classify_alert(fields: dict, now: datetime | None = None) -> dict:
         "link_json": json.dumps(_parse_link(fields)) if _parse_link(fields) else None,
         "action_required": 1 if action_required else 0,
         "dedupe_hash": dedupe,
+        "score": score,
+        "setup": str(setup) if setup else None,
+        "direction": str(direction).upper() if direction else None,
     }
 
 
@@ -309,6 +352,8 @@ def decide_telegram_forward(kind: str, priority: str, action_required: bool,
     """Routing policy: which alerts escalate to Telegram."""
     prefs = prefs or {}
     mode = (mode or "all").strip().lower()
+    if kind == "session":
+        return False
     if mode == "off":
         return False
     if mode == "all":
@@ -355,12 +400,14 @@ class AlertStore:
             cur = conn.execute(
                 """INSERT INTO alerts (ts, kind, priority, source, symbol, title,
                        body_text, body_html, payload_json, link_json, action_required,
-                       telegram_forward, telegram_sent, dedupe_hash, dup_count, read)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,1,0)""",
+                       telegram_forward, telegram_sent, dedupe_hash, dup_count, read,
+                       score, setup, direction)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,1,0,?,?,?)""",
                 (alert["ts"], alert["kind"], alert["priority"], alert["source"],
                  alert["symbol"], alert["title"], alert["body_text"], alert["body_html"],
                  alert["payload_json"], alert["link_json"], alert["action_required"],
-                 1 if alert.get("telegram_forward") else 0, alert["dedupe_hash"]),
+                 1 if alert.get("telegram_forward") else 0, alert["dedupe_hash"],
+                 alert.get("score"), alert.get("setup"), alert.get("direction")),
             )
             conn.commit()
             return {"id": int(cur.lastrowid), "duplicate": False, "dup_count": 1}
@@ -473,6 +520,9 @@ def _row_to_item(row: sqlite3.Row, *, include_html: bool = False) -> dict:
         "telegram_error": row["telegram_error"],
         "dup_count": int(row["dup_count"]),
         "read": bool(row["read"]),
+        "score": row["score"],
+        "setup": row["setup"],
+        "direction": row["direction"],
     }
     if include_html:
         item["body_html"] = row["body_html"]
@@ -600,3 +650,176 @@ def ack_alerts(db_path: str | Path, ids: list[int]) -> int:
             f"UPDATE alerts SET read = 1 WHERE id IN ({placeholders}) AND read = 0", clean)
         conn.commit()
         return int(cur.rowcount)
+
+
+# ── Revamp queries: session, grouped by stock, stock timeline, activity ──
+
+def _day_clause(date_str: str | None, clauses: list, params: list) -> str:
+    if not date_str:
+        return ""
+    clauses.append("ts LIKE ?")
+    params.append(f"{str(date_str)[:10]}%")
+    return ""
+
+
+def alerts_session(db_path: str | Path | None, date_str: str | None = None) -> dict:
+    path = Path(db_path) if db_path else default_db_path()
+    if not path.exists():
+        return {"items": [], "count": 0}
+    clauses = ["kind = 'session'"]
+    params: list = []
+    _day_clause(date_str, clauses, params)
+    try:
+        with closing(connect(path, read_only=True)) as conn:
+            rows = conn.execute(
+                f"SELECT * FROM alerts WHERE {' AND '.join(clauses)} ORDER BY ts ASC",
+                params,
+            ).fetchall()
+    except sqlite3.Error as exc:
+        logger.warning("[alerts] session query failed: %s", exc)
+        return {"items": [], "count": 0}
+    items = [_row_to_item(r) for r in rows]
+    return {"items": items, "count": len(items)}
+
+
+def alerts_grouped(db_path: str | Path | None, date_str: str | None = None,
+                   kind: str | None = None, unread: bool = False) -> dict:
+    """Per-symbol alert summary for a date/kind (excludes rows without symbol)."""
+    path = Path(db_path) if db_path else default_db_path()
+    if not path.exists():
+        return {"groups": [], "count": 0}
+    clauses = ["symbol IS NOT NULL", "symbol != ''"]
+    params: list = []
+    _day_clause(date_str, clauses, params)
+    if kind:
+        k = str(kind).strip().lower()
+        if k not in KINDS:
+            raise ValueError(f"unknown kind {kind!r}")
+        clauses.append("kind = ?")
+        params.append(k)
+    if unread:
+        clauses.append("read = 0")
+    try:
+        with closing(connect(path, read_only=True)) as conn:
+            rows = conn.execute(
+                f"SELECT * FROM alerts WHERE {' AND '.join(clauses)} ORDER BY ts ASC, id ASC",
+                params,
+            ).fetchall()
+    except sqlite3.Error as exc:
+        logger.warning("[alerts] grouped query failed: %s", exc)
+        return {"groups": [], "count": 0}
+    groups: dict[str, dict] = {}
+    for row in rows:
+        item = _row_to_item(row)
+        sym = str(item["symbol"])
+        g = groups.setdefault(sym, {
+            "symbol": sym, "count": 0, "unread": 0, "highest_priority": None,
+            "first_ts": item["ts"], "last_ts": item["ts"], "latest_title": item["title"],
+            "latest_score": None, "first_score": None, "setups": [], "kinds": {},
+            "latest_id": item["id"], "latest_priority": item["priority"],
+        })
+        g["count"] += 1
+        if not item["read"]:
+            g["unread"] += 1
+        if g["highest_priority"] is None or _PRIORITY_RANK[item["priority"]] < _PRIORITY_RANK.get(g["highest_priority"], 99):
+            g["highest_priority"] = item["priority"]
+        g["first_ts"] = min(g["first_ts"], item["ts"])
+        if item["ts"] >= g["last_ts"]:
+            g["last_ts"] = item["ts"]
+            g["latest_title"] = item["title"]
+            g["latest_id"] = item["id"]
+            g["latest_priority"] = item["priority"]
+        if item.get("score") is not None:
+            if g["first_score"] is None:
+                g["first_score"] = item["score"]
+            g["latest_score"] = item["score"]
+        if item.get("setup") and item["setup"] not in g["setups"]:
+            g["setups"].append(item["setup"])
+        g["kinds"][item["kind"]] = g["kinds"].get(item["kind"], 0) + 1
+    out = sorted(groups.values(), key=lambda x: x["last_ts"], reverse=True)
+    return {"groups": out, "count": len(out)}
+
+
+def alerts_stock(db_path: str | Path | None, symbol: str, date_str: str | None = None,
+                 kind: str | None = None) -> dict:
+    path = Path(db_path) if db_path else default_db_path()
+    symbol = str(symbol or "").strip().upper()
+    if not path.exists():
+        return {"symbol": symbol, "items": [], "count": 0}
+    clauses = ["UPPER(symbol) = ?"]
+    params: list = [symbol]
+    _day_clause(date_str, clauses, params)
+    if kind:
+        k = str(kind).strip().lower()
+        if k not in KINDS:
+            raise ValueError(f"unknown kind {kind!r}")
+        clauses.append("kind = ?")
+        params.append(k)
+    try:
+        with closing(connect(path, read_only=True)) as conn:
+            rows = conn.execute(
+                f"SELECT * FROM alerts WHERE {' AND '.join(clauses)} ORDER BY ts ASC, id ASC",
+                params,
+            ).fetchall()
+    except sqlite3.Error as exc:
+        logger.warning("[alerts] stock query failed: %s", exc)
+        return {"symbol": symbol, "items": [], "count": 0}
+    items = [_row_to_item(r) for r in rows]
+    return {"symbol": symbol, "items": items, "count": len(items)}
+
+
+def alerts_activity(db_path: str | Path | None, date_str: str | None = None,
+                    kind: str | None = None, bucket_minutes: int = 15) -> dict:
+    """15-minute bucket × symbol alert activity for the intraday heatmap."""
+    path = Path(db_path) if db_path else default_db_path()
+    bucket_minutes = max(5, min(int(bucket_minutes), 60))
+    if not path.exists():
+        return {"bucket_minutes": bucket_minutes, "buckets": [], "series": [], "totals": []}
+    clauses = ["symbol IS NOT NULL", "symbol != ''"]
+    params: list = []
+    _day_clause(date_str, clauses, params)
+    if kind:
+        k = str(kind).strip().lower()
+        if k not in KINDS:
+            raise ValueError(f"unknown kind {kind!r}")
+        clauses.append("kind = ?")
+        params.append(k)
+    try:
+        with closing(connect(path, read_only=True)) as conn:
+            rows = conn.execute(
+                f"SELECT symbol, priority, ts FROM alerts WHERE {' AND '.join(clauses)}",
+                params,
+            ).fetchall()
+    except sqlite3.Error as exc:
+        logger.warning("[alerts] activity query failed: %s", exc)
+        return {"bucket_minutes": bucket_minutes, "buckets": [], "series": [], "totals": []}
+    buckets_start, buckets_end = 9 * 60, 15 * 60 + 45       # 09:00 .. 15:45 IST
+    bucket_list = list(range(buckets_start, buckets_end + 1, bucket_minutes))
+
+    def _label(minutes: int) -> str:
+        return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+    labels = [_label(b) for b in bucket_list]
+    per_symbol: dict[str, list[int]] = {}
+    totals = [0] * len(bucket_list)
+    for row in rows:
+        ts = str(row["ts"])
+        try:
+            hh, mm = int(ts[11:13]), int(ts[14:16])
+        except (ValueError, IndexError) as exc:
+            logger.debug("[alerts] bad alert ts %r: %s", ts, exc)
+            continue
+        minute = hh * 60 + mm
+        if minute < buckets_start or minute > buckets_end:
+            continue
+        idx = (minute - buckets_start) // bucket_minutes
+        if idx >= len(bucket_list):
+            idx = len(bucket_list) - 1
+        series = per_symbol.setdefault(str(row["symbol"]), [0] * len(bucket_list))
+        series[idx] += 1
+        totals[idx] += 1
+    out_series = [{"symbol": sym, "counts": counts, "total": sum(counts)}
+                  for sym, counts in per_symbol.items()]
+    out_series.sort(key=lambda x: x["total"], reverse=True)
+    return {"bucket_minutes": bucket_minutes, "buckets": labels,
+            "series": out_series, "totals": totals}
