@@ -96,6 +96,23 @@ def test_market_timezone_maps_aliases_and_venues():
     assert live_quotes.market_timezone("FTSE") == "Europe/London"
     assert live_quotes.market_timezone("GOLD") == "America/New_York"
     assert live_quotes.market_timezone("USDINR") == "America/New_York"
+    assert live_quotes.market_timezone("^TNX") == "America/New_York"
+    assert live_quotes.market_timezone("DX-Y.NYB") == "America/New_York"
+    assert live_quotes.market_timezone("^AXJO") == "Australia/Sydney"
+    assert live_quotes.market_timezone("BTC-USD") == "UTC"
+
+
+def test_yield_symbol_returns_bp_change():
+    intraday = _frame({
+        pd.Timestamp("2026-12-16 15:45", tz=NY): 4.95,
+        pd.Timestamp("2026-12-17 15:45", tz=NY): 4.98,
+    })
+    daily = _daily({"2026-12-16": 4.95, "2026-12-17": 4.98})
+    q = live_quotes.calculate_live_quote(intraday, daily, "US10Y", is_open=True)
+    assert q["kind"] == "yield"
+    assert q["price"] == 4.98
+    assert q["chg_bp"] == 3.0
+    assert q["chg_pct"] == 0.61
 
 
 def test_fetch_live_global_quotes_uses_daily_reference(monkeypatch):

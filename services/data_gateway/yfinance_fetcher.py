@@ -573,7 +573,12 @@ def fetch_live_global_quotes(redis_proxy, commodity_symbols: list[str], global_s
             )
             if not quote:
                 continue
-            rows.append({"symbol": key, "price": quote["price"], "chg_pct": quote["chg_pct"]})
+            row = {"symbol": key, "price": quote["price"], "chg_pct": quote["chg_pct"]}
+            if quote.get("kind"):
+                row["kind"] = quote["kind"]
+            if "chg_bp" in quote:
+                row["chg_bp"] = quote["chg_bp"]
+            rows.append(row)
         except Exception as exc:
             logger.debug(f"[yfinance] live quote failed for {symbol}: {exc}")
     payload = {"ts": _dt.now(ist).isoformat(timespec="seconds"), "source": "yfinance", "quotes": rows}

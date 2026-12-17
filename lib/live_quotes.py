@@ -32,10 +32,31 @@ YF_SYMBOL_TO_KEY = {
     "CL=F": "CRUDEOIL",
     "INR=X": "USDINR",
     "USDINR=X": "USDINR",
+    "^TNX": "US10Y",
+    "^TYX": "US30Y",
+    "^IRX": "US13W",
+    "DX-Y.NYB": "DXY",
+    "^VIX": "USVIX",
+    "ES=F": "ES_FUT",
+    "NQ=F": "NQ_FUT",
+    "^RUT": "RUT",
+    "^STOXX50E": "STOXX50",
+    "^AXJO": "ASX200",
+    "^TWII": "TAIEX",
+    "BZ=F": "BRENT",
+    "NG=F": "NATGAS",
+    "USDJPY=X": "USDJPY",
+    "USDCNH=X": "USDCNH",
+    "BTC-USD": "BTC",
+    "ETH-USD": "ETH",
 }
+YIELD_SYMBOLS = {"US10Y", "US30Y", "US13W"}
 _KEY_TZ_OVERRIDE = {
     market_hours.COMMODITY_VENUE: "America/New_York",
     market_hours.FX_VENUE: "America/New_York",
+    market_hours.RATES_VENUE: "America/New_York",
+    market_hours.CME_VENUE: "America/New_York",
+    market_hours.CRYPTO_VENUE: "UTC",
 }
 
 
@@ -121,8 +142,12 @@ def calculate_live_quote(intraday: pd.DataFrame | None, daily: pd.DataFrame | No
         prev_close = intraday_prev
 
     chg = round((price - prev_close) / prev_close * 100, 2) if prev_close else None
-    return {
+    result = {
         "price": round(price, 2),
         "prev_close": round(prev_close, 2) if prev_close is not None else None,
         "chg_pct": chg,
     }
+    if canonical_symbol(symbol) in YIELD_SYMBOLS:
+        result["kind"] = "yield"
+        result["chg_bp"] = round((price - prev_close) * 100, 1) if prev_close is not None else None
+    return result

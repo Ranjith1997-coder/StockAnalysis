@@ -37,7 +37,11 @@ load_dotenv()
 from lib.logging_util import get_logger
 logger = get_logger("data-gateway")
 from datetime import time as _time
-from common.helperFunctions import get_stock_objects_from_json, isNowInTimePeriod
+from common.helperFunctions import (
+    get_macro_objects_from_json,
+    get_stock_objects_from_json,
+    isNowInTimePeriod,
+)
 from common.market_calendar import is_trading_day
 from services.common.redis_proxy import RedisProxy
 from services.data_gateway.yfinance_fetcher import (
@@ -277,13 +281,18 @@ def main():
     # Load symbol lists
     stock_symbols, index_symbols, commodity_symbols, global_indices_symbols = get_symbol_lists()
     stock_list, index_list, commodity_list, global_indices_list = get_stock_objects_from_json()
+    macro_list = get_macro_objects_from_json()
     yf_stocks, yf_indices, yf_commodities, yf_globals = get_yfinance_symbols(
         stock_symbols, index_symbols, commodity_symbols, global_indices_symbols,
         stock_list, index_list, commodity_list, global_indices_list,
     )
+    yf_macro = [m.get("yfinancetradingsymbol", m["tradingsymbol"])
+                for m in macro_list if m.get("tradingsymbol")]
+    yf_live_globals = yf_globals + yf_macro
 
     logger.info(f"[data-gateway] yfinance symbols: {len(yf_stocks)} stocks, {len(yf_indices)} indices, "
-                f"{len(yf_commodities)} commodities, {len(yf_globals)} global indices")
+                f"{len(yf_commodities)} commodities, {len(yf_globals)} global indices, "
+                f"{len(yf_macro)} macro")
 
     # Initialise Zerodha futures manager (fetches instruments via public API)
     all_futures_mdata = fetch_instruments()
@@ -315,6 +324,9 @@ def main():
     for g in global_indices_list:
         yf_sym = g.get("yfinancetradingsymbol", g["tradingsymbol"])
         yf_to_key_map[yf_sym] = g["tradingsymbol"]
+    for m in macro_list:
+        yf_sym = m.get("yfinancetradingsymbol", m["tradingsymbol"])
+        yf_to_key_map[yf_sym] = m["tradingsymbol"]
 
     # ── Initial data load ──────────────────────────────────────────────────
     logger.info("[data-gateway] Starting initial data load...")
@@ -353,7 +365,7 @@ def main():
     # Mark healthy
     _update_beat(redis, 0, "healthy")
     try:
-        fetch_live_global_quotes(redis, yf_commodities, yf_globals, yf_to_key_map=yf_to_key_map)
+        fetch_live_global_quotes(redis, yf_commodities, yf_live_globals, yf_to_key_map=yf_to_key_map)
         _last_live_quote_ts = time.time()
     except Exception as e:
         logger.error(f"[data-gateway] initial live quotes failed: {e}")
@@ -433,7 +445,7 @@ def main():
         # After-hours live world/commodity quotes (ephemeral Redis only)
         if action in ("idle", "sleep_until_open") and (time.time() - _last_live_quote_ts) >= LIVE_QUOTE_INTERVAL:
             try:
-                fetch_live_global_quotes(redis, yf_commodities, yf_globals, yf_to_key_map=yf_to_key_map)
+                fetch_live_global_quotes(redis, yf_commodities, yf_live_globals, yf_to_key_map=yf_to_key_map)
             except Exception as e:
                 logger.error(f"[data-gateway] after-hours live quotes failed: {e}")
             _last_live_quote_ts = time.time()
@@ -468,7 +480,7 @@ def main():
             fetch_cycle_data(redis, yf_stocks, yf_indices, yf_commodities, yf_globals,
                              yf_to_key_map=yf_to_key_map, mode=mode)
             try:
-                fetch_live_global_quotes(redis, yf_commodities, yf_globals,
+                fetch_live_global_quotes(redis, yf_commodities, yf_live_globals,
                                          yf_to_key_map=yf_to_key_map)
                 _last_live_quote_ts = time.time()
             except Exception as live_exc:

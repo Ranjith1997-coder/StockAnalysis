@@ -15,20 +15,29 @@ def percentageChange(x1, x2):
         logger.debug("[helper] percentageChange failed: x1=%s x2=%s: %s", x1, x2, e)
         return 0.0
 
-def get_stock_objects_from_json():
+def _load_derivatives_json():
     STOCKS_JSON_FILE = os.getcwd() + "/" + constants.DERIVATIVE_LIST_FILENAME
     try:
         with open(STOCKS_JSON_FILE, "r") as file:
-            stocks = json.load(file)
+            return json.load(file)
     except FileNotFoundError:
         logger.error("[helper] Derivatives list not found: %s", STOCKS_JSON_FILE, exc_info=True)
         raise
     except json.JSONDecodeError:
         logger.error("[helper] Invalid JSON in %s", STOCKS_JSON_FILE, exc_info=True)
         raise
+
+
+def get_stock_objects_from_json():
+    stocks = _load_derivatives_json()
     commodity_list = stocks["data"].get("CommodityList", [])
     global_indices_list = stocks["data"].get("GlobalIndicesList", [])
     return stocks["data"]["UnderlyingList"], stocks["data"]["IndexList"], commodity_list, global_indices_list
+
+
+def get_macro_objects_from_json():
+    stocks = _load_derivatives_json()
+    return stocks["data"].get("MacroList", [])
 
 def isNowInTimePeriod(startTime, endTime, nowTime): 
     if startTime < endTime: 

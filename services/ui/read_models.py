@@ -1116,11 +1116,20 @@ def get_pulse_snapshot(settings: Settings, snap_id: int) -> dict | None:
 
 
 _LIVE_GLOBAL_CACHE: dict[str, tuple[float, dict]] = {}
-LIVE_GROUPS = ("USA", "Europe", "Asia", "Commodities", "FX")
+LIVE_GROUPS = ("USA", "Europe", "Asia", "Rates & Dollar", "Commodities", "FX", "Crypto")
+_LIVE_GROUP_VENUE = {
+    "USA": "NYSE",
+    "Europe": "LSE",
+    "Asia": "TSE",
+    "Rates & Dollar": market_hours.RATES_VENUE,
+    "Commodities": market_hours.COMMODITY_VENUE,
+    "FX": market_hours.FX_VENUE,
+    "Crypto": market_hours.CRYPTO_VENUE,
+}
 
 
 def _live_symbol_entries(settings: Settings) -> list[tuple[str, str]]:
-    """(tradingsymbol, yfinance symbol) for global indices + commodities + USDINR."""
+    """(tradingsymbol, yfinance symbol) for world + commodity + macro + FX + crypto."""
     entries: list[tuple[str, str]] = []
     path = Path(settings.data_dir) / "final_derivatives_list.json"
     try:
@@ -1128,7 +1137,8 @@ def _live_symbol_entries(settings: Settings) -> list[tuple[str, str]]:
     except (OSError, ValueError) as exc:
         logger.debug("[ui-read] symbol list unreadable: %s", exc)
         data = {}
-    for item in list(data.get("GlobalIndicesList", [])) + list(data.get("CommodityList", [])):
+    for item in (list(data.get("GlobalIndicesList", [])) + list(data.get("CommodityList", []))
+                 + list(data.get("MacroList", []))):
         sym = str(item.get("tradingsymbol") or "")
         if sym:
             entries.append((sym, str(item.get("yfinancetradingsymbol") or sym)))
@@ -1173,7 +1183,12 @@ def _yf_live_quotes(settings: Settings) -> dict | None:
             )
             if not quote:
                 continue
-            rows.append({"symbol": sym, "price": quote["price"], "chg_pct": quote["chg_pct"]})
+            row = {"symbol": sym, "price": quote["price"], "chg_pct": quote["chg_pct"]}
+            if quote.get("kind"):
+                row["kind"] = quote["kind"]
+            if "chg_bp" in quote:
+                row["chg_bp"] = quote["chg_bp"]
+            rows.append(row)
         except Exception as exc:
             logger.debug("[ui-read] direct quote failed for %s: %s", sym, exc)
     if not rows:
@@ -1227,9 +1242,7 @@ def get_live_global(redis, settings: Settings, now: datetime | None = None) -> d
 
     groups: dict[str, dict] = {}
     for name in LIVE_GROUPS:
-        st = market_hours.venue_status(
-            {"USA": "NYSE", "Europe": "LSE", "Asia": "TSE",
-             "Commodities": market_hours.COMMODITY_VENUE, "FX": market_hours.FX_VENUE}[name], now)
+        st = market_hours.venue_status(_LIVE_GROUP_VENUE[name], now)
         groups[name] = {"open": False, "local_time": st.get("local_time", ""), "rows": []}
     data_ts_iso = None
     if isinstance(payload, dict):
@@ -1244,6 +1257,10 @@ def get_live_global(redis, settings: Settings, now: datetime | None = None) -> d
             grp = market_hours.quote_group(sym)
             row = {"symbol": sym, "price": q.get("price"), "chg_pct": q.get("chg_pct"),
                    "venue": venue, "open": bool(status.get("open"))}
+            if q.get("kind"):
+                row["kind"] = q["kind"]
+            if q.get("chg_bp") is not None:
+                row["chg_bp"] = q["chg_bp"]
             groups[grp]["rows"].append(row)
             if row["open"]:
                 groups[grp]["open"] = True

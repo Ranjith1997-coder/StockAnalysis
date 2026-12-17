@@ -438,7 +438,7 @@ function OverviewPage({ snapshot, onOpenMarket }: {
           {!liveGlobal ? <div className="text-sm text-slate-500">Loading world markets…</div> : (
             (() => {
               const groups = (liveGlobal.groups as Record<string, Json> | undefined) ?? {}
-              const order = ['USA', 'Europe', 'Asia', 'Commodities', 'FX'] as const
+              const order = ['USA', 'Europe', 'Asia', 'Rates & Dollar', 'Commodities', 'FX', 'Crypto'] as const
               const hasAny = order.some((name) => (((groups[name]?.rows as Json[] | undefined) ?? []).length > 0))
               if (!hasAny) return <div className="text-sm text-slate-500">Waiting for live quotes…</div>
               return order.map((name) => {
@@ -457,7 +457,10 @@ function OverviewPage({ snapshot, onOpenMarket }: {
                       </span>
                     </div>
                     {rows.map((r: Json) => {
+                      const isYield = r.kind === 'yield'
                       const c = r.chg_pct === null || r.chg_pct === undefined ? null : Number(r.chg_pct)
+                      const bp = r.chg_bp === null || r.chg_bp === undefined ? null : Number(r.chg_bp)
+                      const change = isYield ? bp : c
                       return (
                         <div key={String(r.symbol)} className="flex justify-between border-t border-slate-800/60 py-0.5 text-xs">
                           <span className="flex items-center gap-1.5 text-slate-300">
@@ -465,10 +468,10 @@ function OverviewPage({ snapshot, onOpenMarket }: {
                             {String(r.symbol)}
                           </span>
                           <span>
-                            <span className="font-mono text-slate-200">{fmtNum(r.price, 2)}</span>
-                            {c !== null && (
-                              <span className={c >= 0 ? ' ml-2 text-emerald-400' : ' ml-2 text-rose-400'}>
-                                {c >= 0 ? '+' : ''}{fmtNum(c, 2)}%
+                            <span className="font-mono text-slate-200">{fmtNum(r.price, 2)}{isYield ? '%' : ''}</span>
+                            {change !== null && (
+                              <span className={change >= 0 ? ' ml-2 text-emerald-400' : ' ml-2 text-rose-400'}>
+                                {change >= 0 ? '+' : ''}{isYield ? `${fmtNum(change, 1)} bp` : `${fmtNum(change, 2)}%`}
                               </span>
                             )}
                           </span>

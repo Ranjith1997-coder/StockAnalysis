@@ -56,10 +56,34 @@ def test_commodity_and_fx_sessions():
 
 def test_quote_groups():
     assert mh.quote_group("SPX") == "USA"
+    assert mh.quote_group("ES_FUT") == "USA"
+    assert mh.quote_group("USVIX") == "USA"
     assert mh.quote_group("FTSE") == "Europe"
+    assert mh.quote_group("STOXX50") == "Europe"
     assert mh.quote_group("NIKKEI") == "Asia"
+    assert mh.quote_group("ASX200") == "Asia"
+    assert mh.quote_group("TAIEX") == "Asia"
+    assert mh.quote_group("US10Y") == "Rates & Dollar"
+    assert mh.quote_group("DXY") == "Rates & Dollar"
     assert mh.quote_group("GOLD") == "Commodities"
+    assert mh.quote_group("BRENT") == "Commodities"
+    assert mh.quote_group("NATGAS") == "Commodities"
     assert mh.quote_group("USDINR") == "FX"
+    assert mh.quote_group("USDJPY") == "FX"
+    assert mh.quote_group("USDCNH") == "FX"
+    assert mh.quote_group("BTC") == "Crypto"
+    assert mh.quote_group("ETH") == "Crypto"
+
+
+def test_extended_venues_and_sessions():
+    us_open = _utc(2026, 12, 17, 17, 30)            # 12:30 ET
+    assert mh.venue_status("CBOE", us_open)["open"] is True
+    assert mh.venue_status("CME", us_open)["open"] is True
+    assert mh.venue_status("RATES", us_open)["open"] is True
+    assert mh.venue_status("CRYPTO", _utc(2026, 12, 19, 15, 0))["open"] is True
+    assert mh.venue_status("ASX", _utc(2026, 12, 17, 1, 0))["open"] is True    # 12:00 Sydney
+    assert mh.venue_status("TWSE", _utc(2026, 12, 17, 2, 0))["open"] is True   # 10:00 Taipei
+    assert mh.venue_status("TWSE", _utc(2026, 12, 17, 6, 0))["open"] is False  # 14:00 Taipei
 
 
 def test_live_global_from_redis_with_open_flags(tmp_path):
@@ -71,21 +95,28 @@ def test_live_global_from_redis_with_open_flags(tmp_path):
             {"symbol": "SPX", "price": 7160.36, "chg_pct": 2.67},
             {"symbol": "FTSE", "price": 10596.25, "chg_pct": 0.95},
             {"symbol": "NIKKEI", "price": 58033.11, "chg_pct": 0.2},
+            {"symbol": "US10Y", "price": 4.98, "chg_pct": 0.6, "kind": "yield", "chg_bp": 3.0},
+            {"symbol": "DXY", "price": 106.18, "chg_pct": 0.15},
             {"symbol": "GOLD", "price": 3706.6, "chg_pct": 1.86},
             {"symbol": "USDINR", "price": 92.28, "chg_pct": 0.3},
+            {"symbol": "BTC", "price": 46248.7, "chg_pct": 1.2},
         ],
     }
     redis.kv["data:live_quotes"] = json.dumps(payload)
     now = datetime(2026, 12, 17, 23, 0, tzinfo=IST)   # 12:30 ET -> US open
     data = rm.get_live_global(redis, Settings(data_dir=tmp_path), now=now)
     groups = data["groups"]
-    assert set(groups) == {"USA", "Europe", "Asia", "Commodities", "FX"}
+    assert set(groups) == {"USA", "Europe", "Asia", "Rates & Dollar", "Commodities", "FX", "Crypto"}
     assert groups["USA"]["open"] is True and groups["USA"]["rows"][0]["symbol"] == "SPX"
     assert groups["USA"]["rows"][0]["open"] is True
     assert groups["Europe"]["open"] is False
     assert groups["Asia"]["open"] is False
+    assert groups["Rates & Dollar"]["open"] is True
+    assert groups["Rates & Dollar"]["rows"][0]["kind"] == "yield"
+    assert groups["Rates & Dollar"]["rows"][0]["chg_bp"] == 3.0
     assert groups["Commodities"]["open"] is True
     assert groups["FX"]["open"] is True
+    assert groups["Crypto"]["open"] is True
     assert data["stale"] is False and data["source"] == "yfinance"
     assert data["age_s"] == 60.0
     # second call served from 15 s cache

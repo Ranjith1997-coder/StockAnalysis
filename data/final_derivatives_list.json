@@ -138,6 +138,25 @@
                 "instrument_token": 1010
             }
         ],
+        "MacroList": [
+            {"name": "US 10-Year Treasury Yield", "tradingsymbol": "US10Y", "yfinancetradingsymbol": "^TNX", "instrument_token": 2001},
+            {"name": "US 30-Year Treasury Yield", "tradingsymbol": "US30Y", "yfinancetradingsymbol": "^TYX", "instrument_token": 2002},
+            {"name": "US 13-Week T-Bill Yield", "tradingsymbol": "US13W", "yfinancetradingsymbol": "^IRX", "instrument_token": 2003},
+            {"name": "US Dollar Index", "tradingsymbol": "DXY", "yfinancetradingsymbol": "DX-Y.NYB", "instrument_token": 2004},
+            {"name": "CBOE Volatility Index", "tradingsymbol": "USVIX", "yfinancetradingsymbol": "^VIX", "instrument_token": 2005},
+            {"name": "S&P 500 Futures", "tradingsymbol": "ES_FUT", "yfinancetradingsymbol": "ES=F", "instrument_token": 2006},
+            {"name": "Nasdaq 100 Futures", "tradingsymbol": "NQ_FUT", "yfinancetradingsymbol": "NQ=F", "instrument_token": 2007},
+            {"name": "Russell 2000", "tradingsymbol": "RUT", "yfinancetradingsymbol": "^RUT", "instrument_token": 2008},
+            {"name": "Euro Stoxx 50", "tradingsymbol": "STOXX50", "yfinancetradingsymbol": "^STOXX50E", "instrument_token": 2009},
+            {"name": "ASX 200", "tradingsymbol": "ASX200", "yfinancetradingsymbol": "^AXJO", "instrument_token": 2010},
+            {"name": "Taiwan TAIEX", "tradingsymbol": "TAIEX", "yfinancetradingsymbol": "^TWII", "instrument_token": 2011},
+            {"name": "Brent Crude", "tradingsymbol": "BRENT", "yfinancetradingsymbol": "BZ=F", "instrument_token": 2012},
+            {"name": "Natural Gas", "tradingsymbol": "NATGAS", "yfinancetradingsymbol": "NG=F", "instrument_token": 2013},
+            {"name": "USD/JPY", "tradingsymbol": "USDJPY", "yfinancetradingsymbol": "USDJPY=X", "instrument_token": 2014},
+            {"name": "USD/CNH", "tradingsymbol": "USDCNH", "yfinancetradingsymbol": "USDCNH=X", "instrument_token": 2015},
+            {"name": "Bitcoin", "tradingsymbol": "BTC", "yfinancetradingsymbol": "BTC-USD", "instrument_token": 2016},
+            {"name": "Ethereum", "tradingsymbol": "ETH", "yfinancetradingsymbol": "ETH-USD", "instrument_token": 2017}
+        ],
         "UnderlyingList": [
             {
                 "tradingsymbol": "360ONE",
