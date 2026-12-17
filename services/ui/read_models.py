@@ -23,6 +23,12 @@ import pandas as pd
 
 import common.constants as constant
 from lib.logging_util import get_logger
+from lib.alerts import (
+    alerts_summary,
+    default_db_path as alerts_db_path,
+    get_preferences as get_alert_preferences,
+    list_alerts,
+)
 from services.paper_trading.models import (
     ACCOUNT_KEY,
     POSITIONS_OPEN_KEY,
@@ -580,6 +586,19 @@ def get_overview(redis, settings: Settings, now: datetime | None = None) -> dict
     if not deployed_sha:
         deployed_sha = settings.commit
     ops = get_ops_state(settings, now)
+    try:
+        alert_db = alerts_db_path(settings.data_dir)
+        alert_summary = alerts_summary(alert_db)
+        latest_items = list_alerts(alert_db, limit=1)["items"]
+        if latest_items:
+            top = latest_items[0]
+            alert_summary["latest"] = {k: top.get(k) for k in
+                                       ("id", "title", "kind", "priority", "symbol", "ts")}
+    except Exception as exc:
+        logger.warning("[ui-read] alert summary failed: %s", exc)
+        alert_summary = {"total": 0, "unread": 0, "by_kind": {}, "unread_by_kind": {},
+                         "highest_unread_priority": None, "escalation_failed": 0,
+                         "latest_id": None}
     return {
         "schema_version": SCHEMA_VERSION,
         "as_of": now.isoformat(timespec="seconds"),
@@ -589,6 +608,7 @@ def get_overview(redis, settings: Settings, now: datetime | None = None) -> dict
         "account": account,
         "positions": positions,
         "alerts": alerts,
+        "alert_summary": alert_summary,
         "entry_gate": entry_gate,
         "ops": ops,
     }
@@ -772,3 +792,20 @@ def get_lab_runs(settings: Settings, limit: int = 10) -> dict:
             "preview": preview,
         })
     return {"schema_version": SCHEMA_VERSION, "runs": runs}
+
+
+def get_alerts(settings: Settings, *, kind: str | None = None, priority: str | None = None,
+               unread: bool = False, escalated: bool = False, symbol: str | None = None,
+               q: str | None = None, before_id: int | None = None,
+               limit: int = 50) -> dict:
+    return list_alerts(alerts_db_path(settings.data_dir), kind=kind, priority=priority,
+                       unread=unread, escalated=escalated, symbol=symbol, q=q,
+                       before_id=before_id, limit=limit)
+
+
+def get_alerts_summary(settings: Settings) -> dict:
+    return alerts_summary(alerts_db_path(settings.data_dir))
+
+
+def get_alerts_preferences(settings: Settings) -> dict:
+    return {"preferences": get_alert_preferences(alerts_db_path(settings.data_dir))}

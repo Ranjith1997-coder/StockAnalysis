@@ -1,6 +1,6 @@
 # Dashboard alerts with selective Telegram escalation — complete design
 
-Status: **design for review** · 2026-12-17 · Goal: every alert (intraday,
+Status: **AL-1 implemented (deployed with ALERT_TELEGRAM_MODE=all for one-session validation)** · 2026-12-17 · Goal: every alert (intraday,
 positional, live-options, paper) is stored and presented in the dashboard;
 **Telegram is reserved for outages and action-required events** (crash,
 service down, watchdog/feed failure, data-quality HALT, resource/auth failures,

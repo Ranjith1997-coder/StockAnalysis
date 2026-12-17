@@ -2,6 +2,7 @@ import re
 import requests
 import json
 import os
+import time
 import datetime
 from common.constants import (
     TELEGRAM_INTRADAY_CHAT_ID,
@@ -100,19 +101,25 @@ def _get_redis():
             return None
     return _REDIS_CLIENT
 
-def _notify_via_redis(chat_type: str, message: str, parse_mode=None, message_type="general", symbol=None) -> bool:
+def _notify_via_redis(chat_type: str, message: str, parse_mode=None, message_type="general",
+                      symbol=None, extra: dict | None = None) -> bool:
     rc = _get_redis()
     if not rc:
         return False
     try:
-        rc.xadd("notification:jobs", {
+        fields = {
             "chat_type": chat_type,
             "message": message,
             "parse_mode": parse_mode or "",
             "message_type": message_type,
             "symbol": symbol or "",
             "timestamp": str(datetime.datetime.now()),
-        }, maxlen=1000)
+        }
+        for key, value in (extra or {}).items():
+            if value is None:
+                continue
+            fields[key] = json.dumps(value) if isinstance(value, (dict, list)) else str(value)
+        rc.xadd("notification:jobs", fields, maxlen=1000)
         # Producer-side alert counters
         if symbol:
             incr_stock(symbol, "alerts_attempted")
@@ -130,14 +137,45 @@ class TELEGRAM_NOTIFICATIONS:
     dev_notify = False
 
     @classmethod
-    def send_notification(cls, message, parse_mode=None, symbol=None):
+    def send_notification(cls, message, parse_mode=None, symbol=None, *,
+                          alert_kind=None, priority=None, action_required=False,
+                          title=None, link=None, message_type="general"):
         if not cls.is_production and not cls.dev_notify:
             return
 
         # Primary: Redis stream → notification-service
         chat_type = "intraday" if cls.is_intraday else "positional"
-        if _notify_via_redis(chat_type, message, parse_mode, message_type="general", symbol=symbol):
-            return
+        extra = None
+        if alert_kind or priority or action_required or title or link:
+            extra = {"alert_kind": alert_kind, "priority": priority,
+                     "action_required": "1" if action_required else "0",
+                     "alert_title": title, "link_json": link}
+        if _notify_via_redis(chat_type, message, parse_mode, message_type=message_type,
+                             symbol=symbol, extra=extra):
+            return True
+
+        # When selective Telegram routing is on, routine alerts must never leak
+        # to Telegram through the direct-HTTP fallback during a Redis outage.
+        mode = os.environ.get("ALERT_TELEGRAM_MODE", "all").strip().lower()
+        if mode in ("critical", "off"):
+            if not action_required:
+                logger.warning("[Notification] Redis unavailable — routine alert not sent directly to Telegram (mode=%s)", mode)
+                return False
+            alerts_token = os.environ.get("TELEGRAM_ALERTS_TOKEN", "")
+            alerts_chat = os.environ.get("TELEGRAM_ALERTS_CHAT_ID", "")
+            if alerts_token and alerts_chat:
+                payload = {"chat_id": alerts_chat, "text": ("🚨 " + message) if priority == "CRITICAL" else message}
+                if parse_mode:
+                    if parse_mode.upper() == "HTML":
+                        payload["text"] = _sanitize_html(payload["text"])
+                    payload["parse_mode"] = parse_mode
+                try:
+                    resp = requests.post(TELEGRAM_URL + alerts_token + "/sendMessage",
+                                         json=payload, timeout=15)
+                    return resp.status_code == 200
+                except Exception as exc:
+                    logger.error("[Notification] critical fallback Telegram failed: %s", exc)
+                    return False
 
         # Fallback: direct HTTP
         channel = NOTIFICATION_CHANNEL.lower()
@@ -184,13 +222,26 @@ class TELEGRAM_NOTIFICATIONS:
         return True
 
     @classmethod
-    def send_live_options_notification(cls, message, parse_mode="HTML", symbol=None):
+    def send_live_options_notification(cls, message, parse_mode="HTML", symbol=None,
+                                       alert_kind=None, priority=None,
+                                       action_required=False, title=None, link=None):
         if not cls.is_production and not cls.dev_notify:
             return
 
+        extra = None
+        if alert_kind or priority or action_required or title or link:
+            extra = {"alert_kind": alert_kind, "priority": priority,
+                     "action_required": "1" if action_required else "0",
+                     "alert_title": title, "link_json": link}
         # Primary: Redis stream
-        if _notify_via_redis("live_options", message, parse_mode, message_type="live_options", symbol=symbol):
+        if _notify_via_redis("live_options", message, parse_mode,
+                             message_type="live_options", symbol=symbol, extra=extra):
             return
+
+        mode = os.environ.get("ALERT_TELEGRAM_MODE", "all").strip().lower()
+        if mode in ("critical", "off"):
+            logger.warning("[Notification] Redis unavailable — live-options alert not sent directly to Telegram (mode=%s)", mode)
+            return False
 
         # Fallback: direct HTTP
         channel = NOTIFICATION_CHANNEL.lower()
@@ -217,3 +268,59 @@ class TELEGRAM_NOTIFICATIONS:
                     logger.error(f"Live options send failed: {e}")
                     return False
         return True
+
+
+def notify_alert(message, *, kind="intraday", priority="MEDIUM", symbol=None,
+                 action_required=False, title=None, link=None,
+                 message_type="general", parse_mode="HTML", chat_type=None) -> bool:
+    """Structured alert helper: writes extra routing fields to notification:jobs.
+
+    The alert hub (notification-service) classifies/persists and forwards to
+    Telegram only when routing says escalate. If Redis is unavailable, only
+    action-required alerts fall back to a direct Telegram send (to the alerts
+    chat when configured); routine alerts are dropped with a log.
+    """
+    if chat_type is None:
+        chat_type = ("positional" if kind == "positional"
+                     else "live_options" if kind == "live_options" else "intraday")
+    extra = {
+        "alert_kind": kind,
+        "priority": priority,
+        "action_required": "1" if action_required else "0",
+        "alert_title": title,
+        "link_json": link,
+    }
+    if _notify_via_redis(chat_type, message, parse_mode, message_type=message_type,
+                         symbol=symbol, extra=extra):
+        return True
+    if not action_required:
+        logger.warning("[Notification] Redis unavailable — routine alert dropped (%s/%s)", kind, priority)
+        return False
+    # Critical fallback: direct Telegram to the alerts chat (or chat_type target)
+    token = os.environ.get("TELEGRAM_ALERTS_TOKEN", "")
+    chat_id = os.environ.get("TELEGRAM_ALERTS_CHAT_ID", "")
+    if not (token and chat_id):
+        if chat_type == "positional":
+            token, chat_id = TELEGRAM_POSITIONAL_TOKEN, TELEGRAM_POSITIONAL_CHAT_ID
+        elif chat_type == "live_options":
+            token, chat_id = TELEGRAM_LIVE_OPTIONS_TOKEN, TELEGRAM_LIVE_OPTIONS_CHAT_ID
+        else:
+            token, chat_id = TELEGRAM_INTRADAY_TOKEN, TELEGRAM_INTRADAY_CHAT_ID
+    if not (token and chat_id):
+        logger.error("[Notification] Redis unavailable and no Telegram target for critical alert")
+        return False
+    payload = {"chat_id": chat_id, "text": ("🚨 " + message) if priority == "CRITICAL" else message}
+    if parse_mode:
+        if parse_mode.upper() == "HTML":
+            payload["text"] = _sanitize_html(payload["text"])
+        payload["parse_mode"] = parse_mode
+    for attempt in range(1, 3):
+        try:
+            resp = requests.post(TELEGRAM_URL + token + "/sendMessage", json=payload, timeout=15)
+            if resp.status_code == 200:
+                return True
+            logger.error("[Notification] critical fallback Telegram failed (%d): %s", attempt, resp.status_code)
+        except Exception as exc:
+            logger.error("[Notification] critical fallback Telegram error (%d): %s", attempt, exc)
+        time.sleep(2 ** attempt)
+    return False

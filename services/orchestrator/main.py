@@ -73,7 +73,9 @@ def _crash_handler(exc_type, exc_value, exc_tb):
     )
 
     try:
-        TELEGRAM_NOTIFICATIONS.send_notification(message, parse_mode="HTML")
+        TELEGRAM_NOTIFICATIONS.send_notification(
+            message, parse_mode="HTML", alert_kind="system", priority="CRITICAL",
+            action_required=True, message_type="crash", title="FATAL CRASH")
     except Exception:
         pass  # absolutely must not raise here
 
@@ -173,7 +175,10 @@ def check_data_freshness(stock, stale_threshold_sec=120):
             f"WebSocket may have dropped silently."
         )
         try:
-            TELEGRAM_NOTIFICATIONS.send_notification(msg, parse_mode="HTML", symbol=symbol)
+            TELEGRAM_NOTIFICATIONS.send_notification(
+                msg, parse_mode="HTML", symbol=symbol, alert_kind="system",
+                priority="HIGH", action_required=True, message_type="stale_data",
+                title="STALE DATA")
             incr_stock(symbol, "alerts_stale_data")
             incr_system("stale_stocks_count")
         except Exception:

@@ -36,6 +36,7 @@ load_dotenv()
 import redis as sync_redis
 from lib.logging_util import get_logger
 logger = get_logger("notification-service")
+from lib.alerts import AlertStore, process_job
 from common.constants import (
     TELEGRAM_INTRADAY_CHAT_ID, TELEGRAM_INTRADAY_TOKEN,
     TELEGRAM_POSITIONAL_CHAT_ID, TELEGRAM_POSITIONAL_TOKEN,
@@ -228,6 +229,56 @@ def dispatch_notification(job: dict) -> bool:
     return sent_any
 
 
+def _send_alert_to_telegram(alert: dict, job: dict) -> tuple[bool, str]:
+    """Send an escalated alert to Telegram (dedicated alerts chat if configured)."""
+    chat_type = job.get("chat_type", "intraday")
+    message = job.get("message", "")
+    parse_mode = job.get("parse_mode") or None
+    if parse_mode and parse_mode.upper() == "HTML":
+        message = _sanitize_html(message)
+    if alert.get("priority") == "CRITICAL":
+        message = "🚨 " + message
+    alerts_token = os.environ.get("TELEGRAM_ALERTS_TOKEN", "")
+    alerts_chat = os.environ.get("TELEGRAM_ALERTS_CHAT_ID", "")
+    if alerts_token and alerts_chat:
+        return _send_telegram(alerts_token, alerts_chat, message, parse_mode), "alerts"
+    token_map = {
+        "intraday": (TELEGRAM_INTRADAY_TOKEN, TELEGRAM_INTRADAY_CHAT_ID),
+        "positional": (TELEGRAM_POSITIONAL_TOKEN, TELEGRAM_POSITIONAL_CHAT_ID),
+        "live_options": (TELEGRAM_LIVE_OPTIONS_TOKEN, TELEGRAM_LIVE_OPTIONS_CHAT_ID),
+    }
+    token, chat_id = token_map.get(chat_type, ("", ""))
+    return _send_telegram(token, chat_id, message, parse_mode), chat_type
+
+
+def handle_job(rc, alert_store, job: dict, alert_mode: str, notify_fn=None) -> dict:
+    """Persist one notification job as an alert, publish alerts:new and escalate
+    to Telegram only when routing says so. Returns the alert record (with
+    ``_telegram_ok`` / ``_telegram_chat`` when escalated)."""
+    alert = process_job(alert_store, job, mode=alert_mode)
+    try:
+        rc.publish("alerts:new", json.dumps({
+            "id": alert["id"], "kind": alert["kind"], "priority": alert["priority"],
+            "title": alert["title"], "symbol": alert["symbol"], "ts": alert["ts"],
+            "duplicate": bool(alert.get("duplicate")),
+        }))
+    except Exception as pub_exc:
+        logger.debug("[notification] alerts:new publish failed: %s", pub_exc)
+    if alert["telegram_forward"]:
+        if notify_fn is not None:
+            ok, sent_chat = notify_fn(alert, job)
+        elif NOTIFICATION_CHANNEL.lower() == "discord":
+            ok = dispatch_notification(job)
+            sent_chat = job.get("chat_type", "intraday")
+        else:
+            ok, sent_chat = _send_alert_to_telegram(alert, job)
+        alert_store.record_telegram(alert["id"], ok=ok, chat_type=sent_chat,
+                                    error=None if ok else "telegram send failed")
+        alert["_telegram_ok"] = ok
+        alert["_telegram_chat"] = sent_chat
+    return alert
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # Dead letter
 # ═══════════════════════════════════════════════════════════════════════════
@@ -271,6 +322,15 @@ def main():
         logger.error(f"[notification-service] Cannot connect to Redis at {redis_url}: {e}")
         sys.exit(1)
 
+    alert_mode = os.environ.get("ALERT_TELEGRAM_MODE", "all").strip().lower()
+    alert_store = None
+    try:
+        alert_store = AlertStore()
+        logger.info("[notification-service] alert hub db=%s telegram_mode=%s",
+                    alert_store.path, alert_mode)
+    except Exception as e:
+        logger.error("[notification-service] alert store unavailable (%s) — legacy dispatch only", e)
+
     logger.info(f"[notification-service] Starting (consumer={consumer_name}, redis={redis_url})")
     from services.common.version import BUILD_LABEL
     logger.info(f"[notification-service] v{BUILD_LABEL} starting")
@@ -296,6 +356,7 @@ def main():
         "version": BUILD_LABEL,
         "commit": GIT_COMMIT,
         "dirty": str(GIT_DIRTY),
+        "alert_mode": alert_mode,
     })
     rc.expire("service:registry:notification-service", 120)
 
@@ -344,25 +405,58 @@ def main():
         for msg_id, fields in entries:
             try:
                 job = dict(fields)
-                success = dispatch_notification(job)
-                if not success:
-                    error = "Failed to send after 3 retries"
-                    _send_to_dead_letter(rc, job, error)
-                    sym = job.get("symbol", "")
-                    if sym:
-                        incr_stock(sym, "alerts_failed")
-                    incr_system("alerts_failed")
-                    incr_daily("alerts_failed")
+                if alert_store is not None:
+                    alert = handle_job(rc, alert_store, job, alert_mode)
+                    sym = alert.get("symbol") or ""
+                    if not alert["telegram_forward"]:
+                        if sym:
+                            incr_stock(sym, "alerts_stored")
+                        incr_system("alerts_stored")
+                        incr_daily("alerts_stored")
+                        logger.info(
+                            "[notification] alert %s (%s/%s) stored — dashboard only",
+                            alert["id"], alert["kind"], alert["priority"],
+                        )
+                    elif alert.get("_telegram_ok"):
+                        if sym:
+                            incr_stock(sym, "alerts_delivered")
+                        incr_system("alerts_delivered")
+                        incr_daily("alerts_delivered")
+                        logger.info(
+                            "[notification] alert %s (%s/%s) → Telegram (%s)",
+                            alert["id"], alert["kind"], alert["priority"],
+                            alert.get("_telegram_chat"),
+                        )
+                    else:
+                        _send_to_dead_letter(rc, job, "Telegram escalation failed")
+                        if sym:
+                            incr_stock(sym, "alerts_failed")
+                        incr_system("alerts_failed")
+                        incr_daily("alerts_failed")
+                        logger.error(
+                            "[notification] alert %s (%s/%s) Telegram escalation FAILED",
+                            alert["id"], alert["kind"], alert["priority"],
+                        )
                 else:
-                    sym = job.get("symbol", "")
-                    if sym:
-                        incr_stock(sym, "alerts_delivered")
-                    incr_system("alerts_delivered")
-                    incr_daily("alerts_delivered")
-                    logger.info(
-                        f"[notification] Sent: {job.get('message_type', 'unknown')} "
-                        f"→ {job.get('chat_type', 'unknown')}"
-                    )
+                    success = dispatch_notification(job)
+                    if not success:
+                        error = "Failed to send after 3 retries"
+                        _send_to_dead_letter(rc, job, error)
+                        sym = job.get("symbol", "")
+                        if sym:
+                            incr_stock(sym, "alerts_failed")
+                        incr_system("alerts_failed")
+                        incr_daily("alerts_failed")
+                    else:
+                        sym = job.get("symbol", "")
+                        if sym:
+                            incr_stock(sym, "alerts_delivered")
+                        incr_system("alerts_delivered")
+                        incr_daily("alerts_delivered")
+                        logger.info(
+                            f"[notification] Sent: {job.get('message_type', 'unknown')} "
+                            f"→ {job.get('chat_type', 'unknown')}"
+                        )
             except Exception as e:
                 _send_to_dead_letter(rc, dict(fields), str(e))
                 sym = dict(fields).get("symbol", "")

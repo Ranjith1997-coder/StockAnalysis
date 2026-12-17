@@ -41,6 +41,7 @@ import common.constants as constant
 import common.shared as shared
 from common.Stock import Stock
 from common.helperFunctions import get_stock_objects_from_json
+from lib.notification.Notification import notify_alert
 from lib.logging_util import get_logger
 logger = get_logger("market-data")
 IST = ZoneInfo("Asia/Kolkata")
@@ -126,6 +127,11 @@ def _build_stock_objects():
         f"{len(shared.app_ctx.commodity_token_obj_dict)} commodities, "
         f"{len(shared.app_ctx.global_indices_token_obj_dict)} global indices"
     )
+
+
+def _notify_watchdog_alert(message: str) -> None:
+    notify_alert(message, kind="system", priority="CRITICAL", action_required=True,
+                 message_type="crash", title="WS watchdog")
 
 
 def _register_base_tokens(registry: TokenRegistry):
@@ -637,7 +643,6 @@ def main():
 
     # 7c. Daily contract roll (expiry-aware chain)
     from services.market_data.contract_roller import ContractRoller
-    from lib.notification.Notification import TELEGRAM_NOTIFICATIONS
 
     stock_by_symbol = {
         obj.stock_symbol: obj
@@ -646,7 +651,7 @@ def main():
     roller = ContractRoller(
         tm, registry, master, redis,
         stock_by_symbol=stock_by_symbol,
-        notifier=TELEGRAM_NOTIFICATIONS.send_notification,
+        notifier=_notify_watchdog_alert,
     )
     roller.start()
     logger.info("[market-data] Contract roller started")

@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, ApiError, epochToIso, fmtAge, fmtDateIst, fmtInr, fmtIst, fmtNum, fmtTimeIst, istDay, type Session } from './api'
 
-type Tab = 'overview' | 'positions' | 'market' | 'decisions' | 'research' | 'config' | 'audit' | 'logs'
+type Tab = 'overview' | 'positions' | 'market' | 'decisions' | 'alerts' | 'research' | 'config' | 'audit' | 'logs'
 type Json = Record<string, any>
 
 const TABS: { id: Tab; label: string }[] = [
@@ -9,6 +9,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'positions', label: 'Positions' },
   { id: 'market', label: 'Market' },
   { id: 'decisions', label: 'Decisions' },
+  { id: 'alerts', label: 'Alerts' },
   { id: 'research', label: 'Research' },
   { id: 'config', label: 'Config' },
   { id: 'audit', label: 'Audit' },
@@ -186,6 +187,21 @@ function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
               {gate === 'PAUSED' ? 'Resume entries' : 'Pause entries'}
             </button>
           </>
+        )}
+        {overview?.alert_summary && (
+          <button onClick={() => setTab('alerts')}
+            className="relative rounded border border-slate-700 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800">
+            Alerts
+            {Number(overview.alert_summary.unread || 0) > 0 && (
+              <span className="ml-1 rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
+                {Number(overview.alert_summary.unread)}
+              </span>
+            )}
+            {(overview.alert_summary.highest_unread_priority === 'CRITICAL' ||
+              Number(overview.alert_summary.escalation_failed || 0) > 0) && (
+              <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-rose-500" />
+            )}
+          </button>
         )}
         <div className="flex flex-1 flex-wrap items-center gap-2 text-xs text-slate-300">
           {indices.map((idx) => (
@@ -1183,8 +1199,9 @@ function fmtCompact(v: any): string {
   return String(Math.round(n))
 }
 
-function MarketPage({ onAuthFail }: { onAuthFail: () => void }) {
-  const [symbol, setSymbol] = useState('NIFTY')
+function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; initialSymbol?: string }) {
+  const [symbol, setSymbol] = useState(initialSymbol || 'NIFTY')
+  useEffect(() => { if (initialSymbol) setSymbol(initialSymbol) }, [initialSymbol])
   const [data, setData] = useState<Json | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -1380,10 +1397,279 @@ function ResearchPage({ onAuthFail }: { onAuthFail: () => void }) {
   )
 }
 
+const ALERT_KINDS = [
+  { id: '', label: 'All' },
+  { id: 'system', label: 'System' },
+  { id: 'paper', label: 'Paper' },
+  { id: 'intraday', label: 'Intraday' },
+  { id: 'positional', label: 'Positional' },
+  { id: 'live_options', label: 'Live options' },
+]
+
+function alertPriorityClass(priority: string): string {
+  if (priority === 'CRITICAL') return 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+  if (priority === 'HIGH') return 'bg-amber-500/15 text-amber-300 ring-amber-500/30'
+  if (priority === 'MEDIUM') return 'bg-sky-500/15 text-sky-300 ring-sky-500/30'
+  return 'bg-slate-600/20 text-slate-400 ring-slate-600/40'
+}
+
+function alertBorderClass(priority: string, read: boolean): string {
+  if (read) return 'border-slate-800 opacity-70'
+  if (priority === 'CRITICAL') return 'border-l-4 border-l-rose-500 border-slate-800'
+  if (priority === 'HIGH') return 'border-l-4 border-l-amber-400 border-slate-800'
+  if (priority === 'MEDIUM') return 'border-l-4 border-l-sky-500 border-slate-800'
+  return 'border-slate-800'
+}
+
+function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
+  session: Session
+  snapshot: Json | null
+  onAuthFail: () => void
+  onNavigate: (link: Json) => void
+}) {
+  const [kind, setKind] = useState('')
+  const [unreadOnly, setUnreadOnly] = useState(false)
+  const [escalatedOnly, setEscalatedOnly] = useState(false)
+  const [symbol, setSymbol] = useState('')
+  const [q, setQ] = useState('')
+  const [items, setItems] = useState<Json[]>([])
+  const [hasMore, setHasMore] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [info, setInfo] = useState<string | null>(null)
+  const [prefs, setPrefs] = useState<Json | null>(null)
+  const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({})
+  const [busy, setBusy] = useState(false)
+
+  const params = useCallback((beforeId?: number) => {
+    const p = new URLSearchParams({ limit: '100' })
+    if (kind) p.set('kind', kind)
+    if (unreadOnly) p.set('unread', '1')
+    if (escalatedOnly) p.set('escalated', '1')
+    if (symbol.trim()) p.set('symbol', symbol.trim().toUpperCase())
+    if (q.trim()) p.set('q', q.trim())
+    if (beforeId) p.set('before_id', String(beforeId))
+    return p
+  }, [kind, unreadOnly, escalatedOnly, symbol, q])
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api<Json>(`/api/v1/alerts?${params().toString()}`)
+      setItems(data.items ?? [])
+      setHasMore(Boolean(data.has_more))
+      setError(null)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'load failed')
+    }
+  }, [params, onAuthFail])
+
+  const loadPrefs = useCallback(async () => {
+    try {
+      const data = await api<Json>('/api/v1/alerts/preferences')
+      setPrefs(data.preferences ?? {})
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+    }
+  }, [onAuthFail])
+
+  async function loadMore() {
+    if (items.length === 0) return
+    try {
+      const data = await api<Json>(`/api/v1/alerts?${params(Number(items[items.length - 1].id)).toString()}`)
+      setItems((prev) => [...prev, ...(data.items ?? [])])
+      setHasMore(Boolean(data.has_more))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'load failed')
+    }
+  }
+
+  useEffect(() => { void load() }, [load])
+  useEffect(() => { void loadPrefs() }, [loadPrefs])
+  const latestId = snapshot?.overview?.alert_summary?.latest?.id
+  useEffect(() => { if (latestId !== undefined) void load() }, [latestId, load])
+  useEffect(() => {
+    const t = window.setInterval(() => { void load() }, 15000)
+    return () => window.clearInterval(t)
+  }, [load])
+
+  async function markRead(id: number) {
+    try {
+      await api(`/api/v1/alerts/${id}/read`, { method: 'POST', headers: { 'X-CSRF-Token': session.csrf } })
+      setItems((prev) => prev.map((it) => (Number(it.id) === id ? { ...it, read: true } : it)))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'mark read failed')
+    }
+  }
+
+  async function markAllRead() {
+    setBusy(true)
+    try {
+      await api('/api/v1/alerts/read-all', {
+        method: 'POST', headers: { 'X-CSRF-Token': session.csrf },
+        body: JSON.stringify({ kind: kind || null }),
+      })
+      setInfo(`Marked ${kind || 'all'} alerts as read`)
+      void load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'read-all failed')
+    } finally { setBusy(false) }
+  }
+
+  async function togglePref(key: string, value: string) {
+    try {
+      const res = await api<Json>('/api/v1/alerts/preferences', {
+        method: 'PUT', headers: { 'X-CSRF-Token': session.csrf },
+        body: JSON.stringify({ updates: { [key]: value } }),
+      })
+      setPrefs(res.preferences ?? {})
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'preference update failed')
+    }
+  }
+
+  async function sendTest() {
+    setBusy(true); setInfo(null)
+    try {
+      await api('/api/v1/alerts/test-escalation', {
+        method: 'POST', headers: { 'X-CSRF-Token': session.csrf },
+      })
+      setInfo('Test escalation queued — check the inbox and Telegram (critical path)')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'test failed')
+    } finally { setBusy(false) }
+  }
+
+  function openAlert(a: Json) {
+    if (!a.read) void markRead(Number(a.id))
+    if (a.link && typeof a.link === 'object') onNavigate(a.link as Json)
+    else if (a.symbol) onNavigate({ page: 'market', symbol: a.symbol })
+  }
+
+  const groups = useMemo(() => {
+    const map = new Map<string, Json[]>()
+    for (const a of items) {
+      const day = istDay(a.ts) || 'unknown'
+      if (!map.has(day)) map.set(day, [])
+      map.get(day)!.push(a)
+    }
+    return Array.from(map.entries())
+  }, [items])
+
+  const paperExitPref = String(prefs?.['telegram.paper_exits'] ?? 'off') === 'on'
+
+  return (
+    <div className="space-y-4">
+      <Card title={`Alerts (${items.length}${hasMore ? '+' : ''})`} right={
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button disabled={busy} onClick={() => void markAllRead()}
+            className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800 disabled:opacity-40">Mark all read</button>
+          <button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800">Refresh</button>
+        </div>
+      }>
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          {ALERT_KINDS.map((k) => (
+            <button key={k.id} onClick={() => setKind(k.id)}
+              className={`rounded px-2 py-1 text-xs ${kind === k.id ? 'bg-sky-600 text-white' : 'border border-slate-700 text-slate-300 hover:bg-slate-800'}`}>
+              {k.label}
+            </button>
+          ))}
+          <label className="ml-2 flex items-center gap-1 text-xs text-slate-300">
+            <input type="checkbox" checked={unreadOnly} onChange={(e) => setUnreadOnly(e.target.checked)} /> Unread
+          </label>
+          <label className="flex items-center gap-1 text-xs text-slate-300">
+            <input type="checkbox" checked={escalatedOnly} onChange={(e) => setEscalatedOnly(e.target.checked)} /> Escalated
+          </label>
+          <input value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} placeholder="Symbol"
+            className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search text"
+            className="w-40 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs" />
+        </div>
+        <div className="mb-3 flex flex-wrap items-center gap-3 rounded border border-slate-800 bg-slate-950/40 px-3 py-2 text-xs text-slate-300">
+          <span className="text-slate-500">Alert settings:</span>
+          <label className="flex items-center gap-1">
+            <input type="checkbox" checked={paperExitPref} disabled={!prefs}
+              onChange={(e) => void togglePref('telegram.paper_exits', e.target.checked ? 'on' : 'off')} />
+            Telegram also for paper exits (default off)
+          </label>
+          <button disabled={busy} onClick={() => void sendTest()}
+            className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800 disabled:opacity-40">Send test escalation</button>
+        </div>
+        <ErrorBanner error={error} />
+        {info && <div className="mb-2 rounded border border-emerald-700 bg-emerald-950/40 px-2 py-1 text-xs text-emerald-200">{info}</div>}
+        {items.length === 0 ? <div className="text-sm text-slate-500">No alerts yet.</div> : (
+          <div className="space-y-4">
+            {groups.map(([day, rows]) => (
+              <div key={day}>
+                <div className="mb-1 flex items-center justify-between text-xs text-slate-400">
+                  <span className="font-semibold text-slate-300">{day === 'unknown' ? 'Unknown date' : fmtDateIst(day)}</span>
+                  <span>{rows.length} alert{rows.length === 1 ? '' : 's'}</span>
+                </div>
+                <div className="space-y-2">
+                  {rows.map((a: Json) => {
+                    const bodyText = String(a.body_text || '')
+                    const long = bodyText.split('\n').length > 6 || bodyText.length > 420
+                    const expanded = Boolean(expandedIds[Number(a.id)])
+                    return (
+                      <div key={Number(a.id)}
+                        className={`rounded border bg-slate-900/70 p-3 ${alertBorderClass(String(a.priority), Boolean(a.read))}`}>
+                        <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
+                          <Pill className={alertPriorityClass(String(a.priority))}>{String(a.priority)}</Pill>
+                          <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">{String(a.kind)}</Pill>
+                          {a.telegram_forward && (a.telegram_sent
+                            ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">Telegram sent</Pill>
+                            : <Pill className="bg-rose-500/15 text-rose-300 ring-rose-500/30">Telegram failed</Pill>)}
+                          <span className="font-mono text-slate-400">{fmtTimeIst(a.ts)}</span>
+                          {a.symbol && (
+                            <button onClick={() => onNavigate({ page: 'market', symbol: a.symbol })}
+                              className="rounded bg-sky-500/10 px-1.5 py-0.5 text-sky-300 ring-1 ring-inset ring-sky-500/30 hover:bg-sky-500/20">
+                              {String(a.symbol)}
+                            </button>
+                          )}
+                          {Number(a.dup_count) > 1 && (
+                            <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">×{Number(a.dup_count)} duplicates</Pill>
+                          )}
+                          {!a.read && <span className="ml-auto h-2 w-2 rounded-full bg-sky-400" />}
+                        </div>
+                        <div className={`text-sm font-semibold ${a.read ? 'text-slate-400' : 'text-slate-100'}`}>{String(a.title || '')}</div>
+                        <div className={`mt-1 whitespace-pre-wrap text-xs text-slate-300 ${long && !expanded ? 'max-h-24 overflow-hidden' : ''}`}>{bodyText}</div>
+                        {long && (
+                          <button onClick={() => setExpandedIds((prev) => ({ ...prev, [Number(a.id)]: !expanded }))}
+                            className="mt-1 text-[11px] text-sky-400 hover:underline">{expanded ? 'Show less' : 'Show more'}</button>
+                        )}
+                        <div className="mt-2 flex flex-wrap gap-2 text-xs">
+                          {!a.read && (
+                            <button onClick={() => void markRead(Number(a.id))}
+                              className="rounded border border-slate-700 px-2 py-0.5 hover:bg-slate-800">Mark read</button>
+                          )}
+                          {(a.link || a.symbol) && (
+                            <button onClick={() => openAlert(a)}
+                              className="rounded border border-slate-700 px-2 py-0.5 hover:bg-slate-800">Open</button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+            {hasMore && (
+              <button onClick={() => void loadMore()}
+                className="rounded border border-slate-700 px-3 py-1 text-xs text-slate-300 hover:bg-slate-800">Load more</button>
+            )}
+          </div>
+        )}
+      </Card>
+    </div>
+  )
+}
+
 export default function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [checking, setChecking] = useState(true)
   const [tab, setTab] = useState<Tab>('overview')
+  const [marketSymbol, setMarketSymbol] = useState('NIFTY')
+  const [toast, setToast] = useState<Json | null>(null)
+  const lastAlertRef = useRef<number | null>(null)
   const { snapshot, connected, error } = useSnapshot(Boolean(session))
 
   useEffect(() => {
@@ -1404,6 +1690,29 @@ export default function App() {
   }, [session])
 
   const onAuthFail = useCallback(() => { setSession(null) }, [])
+  const onAlertNavigate = useCallback((link: Json) => {
+    const page = String(link?.page || '')
+    if (page === 'market') {
+      if (link.symbol) setMarketSymbol(String(link.symbol))
+      setTab('market')
+    } else if (page === 'positions') {
+      setTab('positions')
+    } else if (page === 'decision') {
+      setTab('decisions')
+    }
+  }, [])
+  const latestAlert = snapshot?.overview?.alert_summary?.latest
+  const latestAlertId = latestAlert ? Number(latestAlert.id) : null
+  useEffect(() => {
+    if (latestAlertId === null) return
+    if (lastAlertRef.current === null) { lastAlertRef.current = latestAlertId; return }
+    if (latestAlertId > lastAlertRef.current) {
+      lastAlertRef.current = latestAlertId
+      setToast(latestAlert)
+      const timer = window.setTimeout(() => setToast(null), 6000)
+      return () => window.clearTimeout(timer)
+    }
+  }, [latestAlertId, latestAlert])
   const liveTone = useMemo(() => connected
     ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
     : 'bg-amber-500/15 text-amber-300 ring-amber-500/30', [connected])
@@ -1423,13 +1732,25 @@ export default function App() {
         <ErrorBanner error={error} />
         {tab === 'overview' && <OverviewPage snapshot={snapshot} />}
         {tab === 'positions' && <PositionsPage snapshot={snapshot} session={session} onAuthFail={onAuthFail} />}
-        {tab === 'market' && <MarketPage onAuthFail={onAuthFail} />}
+        {tab === 'market' && <MarketPage onAuthFail={onAuthFail} initialSymbol={marketSymbol} />}
         {tab === 'decisions' && <DecisionsPage onAuthFail={onAuthFail} />}
+        {tab === 'alerts' && <AlertsPage session={session} snapshot={snapshot} onAuthFail={onAuthFail} onNavigate={onAlertNavigate} />}
         {tab === 'research' && <ResearchPage onAuthFail={onAuthFail} />}
         {tab === 'config' && <ConfigPage session={session} onAuthFail={onAuthFail} />}
         {tab === 'audit' && <AuditPage onAuthFail={onAuthFail} />}
         {tab === 'logs' && <LogsPage onAuthFail={onAuthFail} />}
       </main>
+      {toast && (
+        <button onClick={() => { setTab('alerts'); setToast(null) }}
+          className="fixed right-4 top-4 z-50 max-w-sm rounded-lg border border-slate-700 bg-slate-900 p-3 text-left shadow-2xl hover:bg-slate-800">
+          <div className="flex items-center gap-2 text-[11px]">
+            <Pill className={alertPriorityClass(String(toast.priority))}>{String(toast.priority)}</Pill>
+            <span className="text-slate-400">{String(toast.kind)}</span>
+            {toast.symbol && <span className="text-sky-300">{String(toast.symbol)}</span>}
+          </div>
+          <div className="mt-1 text-sm text-slate-100">{String(toast.title || '')}</div>
+        </button>
+      )}
     </div>
   )
 }

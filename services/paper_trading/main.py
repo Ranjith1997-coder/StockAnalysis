@@ -173,7 +173,9 @@ def persist_new_position(redis, position: PaperPosition) -> None:
         save_account(redis, account)
 
     TELEGRAM_NOTIFICATIONS.send_live_options_notification(
-        format_entry_notification(position), parse_mode="HTML", symbol=position.symbol
+        format_entry_notification(position), parse_mode="HTML", symbol=position.symbol,
+        alert_kind="paper", priority="MEDIUM",
+        link={"page": "positions", "position_id": position.position_id},
     )
     logger.info("[paper-trading] Opened %s %s credit=₹%.0f margin=₹%.0f",
                 position.symbol, position.strategy, position.entry_credit, position.margin_blocked)
@@ -242,7 +244,9 @@ def _persist_closed_position_locked(redis, position: PaperPosition) -> bool:
     ledger.insert_trade(position)
 
     TELEGRAM_NOTIFICATIONS.send_live_options_notification(
-        format_exit_notification(position), parse_mode="HTML", symbol=position.symbol
+        format_exit_notification(position), parse_mode="HTML", symbol=position.symbol,
+        alert_kind="paper", priority="HIGH",
+        link={"page": "positions", "position_id": position.position_id},
     )
     logger.info("[paper-trading] Closed %s %s reason=%s pnl=₹%.0f",
                 position.symbol, position.strategy, position.exit_reason, pnl)

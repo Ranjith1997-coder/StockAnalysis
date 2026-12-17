@@ -11,6 +11,8 @@ import asyncio
 import hmac
 import json
 import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import sys
 import threading
 import time
@@ -43,8 +45,18 @@ from services.ui.config_service import (
     set_entry_gate,
     update_paper_config,
 )
+from lib.alerts import (
+    ack_alerts,
+    default_db_path as alerts_db_path,
+    mark_all_read,
+    mark_read,
+    set_preferences as set_alert_preferences,
+)
 from services.ui.read_models import (
     build_snapshot,
+    get_alerts,
+    get_alerts_preferences,
+    get_alerts_summary,
     get_decision_detail,
     get_decisions,
     get_lab_runs,
@@ -90,6 +102,18 @@ class CloseBody(BaseModel):
 
 class FlattenBody(BaseModel):
     confirm: str
+
+
+class ReadAllBody(BaseModel):
+    kind: str | None = None
+
+
+class AckBody(BaseModel):
+    ids: list[int] = []
+
+
+class AlertPreferencesBody(BaseModel):
+    updates: dict[str, str | int]
 
 
 def _redis(request: Request):
@@ -267,6 +291,118 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
     @app.get("/api/v1/research/lab")
     async def research_lab(request: Request, session: Session = Depends(current_session)):
         return await _read(get_lab_runs, _settings(request))
+
+    @app.get("/api/v1/alerts")
+    async def alerts_list(request: Request, kind: str | None = None,
+                          priority: str | None = None, unread: bool = False,
+                          escalated: bool = False, symbol: str | None = None,
+                          q: str | None = None, before_id: int | None = None,
+                          limit: int = Query(50, ge=1, le=200),
+                          session: Session = Depends(current_session)):
+        try:
+            return await run_in_threadpool(
+                get_alerts, _settings(request), kind=kind, priority=priority,
+                unread=unread, escalated=escalated, symbol=symbol, q=q,
+                before_id=before_id, limit=limit,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+    @app.get("/api/v1/alerts/summary")
+    async def alerts_summary_route(request: Request,
+                                   session: Session = Depends(current_session)):
+        return await _read(get_alerts_summary, _settings(request))
+
+    @app.get("/api/v1/alerts/preferences")
+    async def alerts_preferences_get(request: Request,
+                                     session: Session = Depends(current_session)):
+        return await _read(get_alerts_preferences, _settings(request))
+
+    @app.put("/api/v1/alerts/preferences")
+    async def alerts_preferences_put(body: AlertPreferencesBody, request: Request,
+                                     session: Session = Depends(require_write)):
+        db = alerts_db_path(_settings(request).data_dir)
+        try:
+            prefs = await run_in_threadpool(set_alert_preferences, db, body.updates)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        request.app.state.audit.record({
+            "user": session.subject, "ip": _client_ip(request),
+            "action": "alert_preferences", "entity": "alerts.preferences",
+            "before": None, "after": json.dumps(body.updates),
+            "reason": "ui", "result": "ok",
+        })
+        return {"preferences": prefs}
+
+    @app.post("/api/v1/alerts/{alert_id}/read")
+    async def alert_mark_read(alert_id: int, request: Request,
+                              session: Session = Depends(require_write)):
+        db = alerts_db_path(_settings(request).data_dir)
+        try:
+            ok = await run_in_threadpool(mark_read, db, alert_id)
+        except Exception as exc:
+            logger.warning("[ui] mark read failed: %s", exc)
+            raise HTTPException(503, "alerts database unavailable") from exc
+        if not ok:
+            raise HTTPException(404, "alert not found")
+        return {"ok": True, "id": alert_id}
+
+    @app.post("/api/v1/alerts/read-all")
+    async def alerts_mark_all_read(body: ReadAllBody, request: Request,
+                                   session: Session = Depends(require_write)):
+        db = alerts_db_path(_settings(request).data_dir)
+        try:
+            changed = await run_in_threadpool(mark_all_read, db, body.kind)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            logger.warning("[ui] read-all failed: %s", exc)
+            raise HTTPException(503, "alerts database unavailable") from exc
+        return {"ok": True, "updated": changed}
+
+    @app.post("/api/v1/alerts/ack")
+    async def alerts_ack(body: AckBody, request: Request,
+                         session: Session = Depends(require_write)):
+        db = alerts_db_path(_settings(request).data_dir)
+        try:
+            changed = await run_in_threadpool(ack_alerts, db, body.ids)
+        except Exception as exc:
+            logger.warning("[ui] ack failed: %s", exc)
+            raise HTTPException(503, "alerts database unavailable") from exc
+        return {"ok": True, "updated": changed}
+
+    @app.post("/api/v1/alerts/test-escalation")
+    async def alerts_test_escalation(request: Request,
+                                     session: Session = Depends(require_write)):
+        redis = _redis(request)
+        now = datetime.now(ZoneInfo("Asia/Kolkata"))
+        fields = {
+            "chat_type": "intraday",
+            "message": ("<b>Test escalation</b>\n\nSynthetic system/CRITICAL alert "
+                        "from the dashboard to verify the Telegram escalation path."),
+            "parse_mode": "HTML",
+            "message_type": "crash",
+            "symbol": "",
+            "alert_kind": "system",
+            "priority": "CRITICAL",
+            "action_required": "1",
+            "alert_title": "Test escalation",
+            "timestamp": now.isoformat(timespec="seconds"),
+        }
+        try:
+            await run_in_threadpool(redis.xadd, "notification:jobs", fields, 1000)
+        except Exception as exc:
+            logger.warning("[ui] test escalation enqueue failed: %s", exc)
+            raise HTTPException(503, "notification stream unavailable") from exc
+        request.app.state.audit.record({
+            "user": session.subject, "ip": _client_ip(request),
+            "action": "test_escalation", "entity": "alerts.telegram",
+            "before": None, "after": "synthetic CRITICAL alert queued",
+            "reason": "ui test", "result": "queued",
+        })
+        return {"ok": True, "queued": True}
 
     async def _action(fn, *args, **kwargs):
         try:

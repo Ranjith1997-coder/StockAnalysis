@@ -203,6 +203,20 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-17 — **AL-1 alerts hub + dashboard inbox implemented** (`docs/alerts-design.md`):
+  `lib/alerts.py` (HTML→text, classifier kind/priority, routing policy
+  all|critical|off, SQLite `data/alerts.db` WAL with dedupe/dup_count,
+  preferences, queries); `notification-service` persists every job, publishes
+  `alerts:new`, and forwards to Telegram per `telegram_forward` (ALERT_TELEGRAM_MODE
+  default `all` for validation; `critical` = only system CRITICAL/HIGH /
+  action_required / optional paper exits); `Notification.py` adds `notify_alert`
+  + structured kwargs and blocks routine direct-HTTP fallback when mode != all;
+  watchdog, orchestrator crash/stale_data and paper entry/exit tagged; UI:
+  `/api/v1/alerts` list/summary/read/read-all/ack, `/alerts/preferences`,
+  `/alerts/test-escalation`, overview `alert_summary`; new Alerts tab (filters,
+  date groups, read/ack, open deep links, Telegram status pill, dup badges,
+  alert settings), top-bar bell badge + toast. Tests: `test_alerts.py` (11),
+  `test_ui_alerts_api.py` (3), notification/observability pass.
 - 2026-12-17 (evening) — **Offline replay review of PR6–PR8**. Fixed two
   replay gaps: `ReplayContext` now publishes `recv_ts` and, when captured,
   `bid_qty1/ask_qty1/last_trade_time`; `Backtester` used a hard-coded 75-lot
