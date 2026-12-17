@@ -489,6 +489,11 @@ def check_entry_gate(redis, symbol: str, now: "datetime | None" = None,
                      trace=None) -> str:
     """Time/data-freshness gate for new entries. Returns '' if allowed, else reason."""
     now = now or datetime.now()
+    if redis.get("paper:entry_gate") == "PAUSED":
+        if trace is not None:
+            trace.fail("gate", "entries_paused", "entries_paused", label="Entry gate",
+                       observed="PAUSED", summary="Entries are paused by the operator")
+        return "entries_paused"
     window = f"{ENTRY_WINDOW_START:%H:%M}-{ENTRY_WINDOW_END:%H:%M}"
     if not (ENTRY_WINDOW_START <= now.time() <= ENTRY_WINDOW_END):
         if trace is not None:
@@ -1050,6 +1055,12 @@ def _handle_command(redis, fields: dict) -> None:
                 if target != "all" and position.position_id != target:
                     continue
                 _close_at_market(redis, position, "MANUAL")
+    elif command == "pause":
+        redis.set("paper:entry_gate", "PAUSED")
+        logger.info("[paper-trading] entries PAUSED by operator command")
+    elif command == "resume":
+        redis.set("paper:entry_gate", "OPEN")
+        logger.info("[paper-trading] entries RESUMED by operator command")
     elif command == "reset":
         # Book open positions at market (reason RESET) so the ledger keeps a
         # record, then restore a fresh account.

@@ -203,6 +203,19 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-17 — **UI one-shot bundle implemented (pending after-close deploy)**:
+  (A) paper-trading `pause`/`resume` commands + `paper:entry_gate` check
+  (`entries_paused` rejection with trace); UI `POST /api/v1/actions/entry-gate`,
+  `/actions/close`, `/actions/flatten` with typed confirmations + CSRF + audit,
+  top-bar pause/resume and Positions close/flatten controls; (B) Market page +
+  `GET /api/v1/market/{symbol}/snapshot` (chain ladder from keyed hash with
+  bid/ask/spread/age/OI+ΔOI/IV/greeks, snapshot metrics, 5 s refresh);
+  (C) trade history table + CSV in Positions (`GET /api/v1/trades`);
+  (D) Decisions filters (strategy, reason dropdown, clickable rejection chips,
+  Today, 15 s auto-refresh); (E) Research page — S-A shadow ledger with
+  forward-vs-insample split and gate progress (`/api/v1/research/shadow`),
+  strategy-lab run list (`/api/v1/research/lab`). Backend tests
+  `test_ui_actions_market.py` (5) + paper pause tests; React bundle rebuilt.
 - 2026-12-17 — **Decision detail (DD-1 + DD-2) implemented** (`docs/decision-detail-design.md`):
   `services/paper_trading/trace.py` (stages/checks/observed-vs-threshold);
   `paper_decisions` gains `decision_id`, `detail_json`, `config_versions`;

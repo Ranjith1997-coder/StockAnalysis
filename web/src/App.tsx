@@ -1,13 +1,15 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, ApiError, fmtAge, fmtInr, fmtIst, fmtNum, type Session } from './api'
 
-type Tab = 'overview' | 'positions' | 'decisions' | 'config' | 'audit' | 'logs'
+type Tab = 'overview' | 'positions' | 'market' | 'decisions' | 'research' | 'config' | 'audit' | 'logs'
 type Json = Record<string, any>
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'overview', label: 'Overview' },
   { id: 'positions', label: 'Positions' },
+  { id: 'market', label: 'Market' },
   { id: 'decisions', label: 'Decisions' },
+  { id: 'research', label: 'Research' },
   { id: 'config', label: 'Config' },
   { id: 'audit', label: 'Audit' },
   { id: 'logs', label: 'Logs' },
@@ -137,11 +139,30 @@ function useSnapshot(enabled: boolean) {
   return { snapshot, connected, error }
 }
 
-function TopBar({ session, snapshot, tab, setTab, onLogout }: {
-  session: Session; snapshot: Json | null; tab: Tab; setTab: (t: Tab) => void; onLogout: () => void
+function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
+  session: Session; snapshot: Json | null; tab: Tab; setTab: (t: Tab) => void
+  onLogout: () => void; onAuthFail: () => void
 }) {
   const overview = snapshot?.overview
   const indices: Json[] = overview?.indices ?? []
+  const gate = overview?.entry_gate
+
+  async function toggleGate() {
+    const next = gate === 'PAUSED' ? 'OPEN' : 'PAUSED'
+    const word = next === 'PAUSED' ? 'PAUSE' : 'RESUME'
+    const typed = window.prompt(`Type ${word} to ${next === 'PAUSED' ? 'pause new entries' : 'resume entries'}`)
+    if (!typed || typed.trim().toUpperCase() !== word) return
+    try {
+      await api('/api/v1/actions/entry-gate', {
+        method: 'POST', headers: { 'X-CSRF-Token': session.csrf },
+        body: JSON.stringify({ mode: next, confirm: word }),
+      })
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      else window.alert(err instanceof Error ? err.message : 'action failed')
+    }
+  }
+
   return (
     <header className="sticky top-0 z-20 border-b border-slate-800 bg-slate-950/95 backdrop-blur">
       <div className="flex flex-wrap items-center gap-3 px-4 py-2">
@@ -154,11 +175,17 @@ function TopBar({ session, snapshot, tab, setTab, onLogout }: {
           </Pill>
         )}
         {overview && (
-          <Pill className={overview.entry_gate === 'OPEN'
-            ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
-            : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}>
-            entries: {overview.entry_gate}
-          </Pill>
+          <>
+            <Pill className={gate === 'OPEN'
+              ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
+              : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}>
+              entries: {gate}
+            </Pill>
+            <button onClick={() => void toggleGate()}
+              className="rounded border border-slate-700 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800">
+              {gate === 'PAUSED' ? 'Resume entries' : 'Pause entries'}
+            </button>
+          </>
         )}
         <div className="flex flex-1 flex-wrap items-center gap-2 text-xs text-slate-300">
           {indices.map((idx) => (
@@ -317,17 +344,127 @@ function OverviewPage({ snapshot }: { snapshot: Json | null }) {
   )
 }
 
-function PositionsPage({ snapshot }: { snapshot: Json | null }) {
+function TradesHistory({ onAuthFail }: { onAuthFail: () => void }) {
+  const [items, setItems] = useState<Json[]>([])
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    try {
+      const data = await api<Json>('/api/v1/trades?limit=200')
+      setItems(data.items ?? [])
+      setError(null)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'load failed')
+    }
+  }, [onAuthFail])
+  useEffect(() => { void load() }, [load])
+
+  function downloadCsv() {
+    if (items.length === 0) return
+    const cols = ['exit_iso', 'entry_iso', 'symbol', 'strategy', 'mode', 'direction',
+      'entry_credit', 'exit_premium', 'pnl', 'exit_reason', 'signal_source']
+    const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`
+    const csv = [cols.join(','), ...items.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n')
+    const blob = new Blob([csv], { type: 'text/csv' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url; a.download = 'paper_trades.csv'; a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  return (
+    <Card title={`Trade history (${items.length})`} right={
+      <div className="flex gap-2 text-xs">
+        <button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800">Refresh</button>
+        <button onClick={downloadCsv} disabled={items.length === 0}
+          className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800 disabled:opacity-40">CSV</button>
+      </div>
+    }>
+      <ErrorBanner error={error} />
+      {items.length === 0 ? <div className="text-sm text-slate-500">No closed trades yet.</div> : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="text-left text-xs uppercase text-slate-500">
+              <tr><th className="py-1">Exit</th><th>Symbol</th><th>Strategy</th><th>Mode</th><th>P&amp;L</th><th>Exit reason</th><th>Source</th></tr>
+            </thead>
+            <tbody>
+              {items.map((t: Json, i: number) => (
+                <tr key={t.position_id ?? i} className="border-t border-slate-800/60">
+                  <td className="py-1 text-slate-400">{fmtIst(t.exit_iso ?? t.entry_iso).slice(-8)}</td>
+                  <td>{t.symbol}</td><td>{t.strategy}</td><td>{t.mode || '—'}</td>
+                  <td className={(t.pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(t.pnl, 2)}</td>
+                  <td>{t.exit_reason || '—'}</td>
+                  <td className="text-slate-400">{t.signal_source || '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  )
+}
+
+function PositionsPage({ snapshot, session, onAuthFail }: {
+  snapshot: Json | null; session: Session; onAuthFail: () => void
+}) {
   const positions: Json[] = snapshot?.positions?.positions ?? []
-  if (!snapshot) return <div className="text-sm text-slate-400">Loading positions…</div>
-  if (positions.length === 0) return <div className="text-sm text-slate-500">No open positions.</div>
+  const [busy, setBusy] = useState<string | null>(null)
+
+  async function closeOne(positionId: string) {
+    const typed = window.prompt('Type CLOSE to close this position at market')
+    if (!typed || typed.trim().toUpperCase() !== 'CLOSE') return
+    setBusy(positionId)
+    try {
+      await api('/api/v1/actions/close', {
+        method: 'POST', headers: { 'X-CSRF-Token': session.csrf },
+        body: JSON.stringify({ position_id: positionId, confirm: 'CLOSE' }),
+      })
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      else window.alert(err instanceof Error ? err.message : 'close failed')
+    } finally { setBusy(null) }
+  }
+
+  async function flattenAll() {
+    const typed = window.prompt('Type FLATTEN to close ALL open positions at market')
+    if (!typed || typed.trim().toUpperCase() !== 'FLATTEN') return
+    setBusy('all')
+    try {
+      await api('/api/v1/actions/flatten', {
+        method: 'POST', headers: { 'X-CSRF-Token': session.csrf },
+        body: JSON.stringify({ confirm: 'FLATTEN' }),
+      })
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      else window.alert(err instanceof Error ? err.message : 'flatten failed')
+    } finally { setBusy(null) }
+  }
+
   return (
     <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <span className="text-xs uppercase tracking-wider text-slate-500">Open positions ({positions.length})</span>
+        {positions.length > 0 && (
+          <button disabled={busy !== null} onClick={() => void flattenAll()}
+            className="rounded border border-rose-700 px-2 py-1 text-xs text-rose-200 hover:bg-rose-950/40 disabled:opacity-40">
+            Flatten all
+          </button>
+        )}
+      </div>
+      {snapshot && positions.length === 0 && <div className="text-sm text-slate-500">No open positions.</div>}
       {positions.map((p: Json) => (
         <Card key={p.position_id} title={`${p.symbol} · ${p.strategy} · exp ${p.expiry}`}
-          right={<span className="text-xs text-slate-400">
-            R {fmtNum(p.r_multiple, 2)} · risk unit {fmtInr(p.risk_unit)} · max loss/lot {fmtInr(p.max_loss_per_lot)} · mark {p.mark_policy || '—'}
-          </span>}>
+          right={<div className="flex items-center gap-3">
+            <span className="text-xs text-slate-400">
+              R {fmtNum(p.r_multiple, 2)} · risk unit {fmtInr(p.risk_unit)} · max loss/lot {fmtInr(p.max_loss_per_lot)} · mark {p.mark_policy || '—'}
+            </span>
+            <button disabled={busy !== null} onClick={() => void closeOne(String(p.position_id))}
+              className="rounded border border-slate-600 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-40">
+              Close
+            </button>
+          </div>}>
           {!p.chain_matches && (
             <div className="mb-2 rounded border border-rose-700 bg-rose-950/40 px-2 py-1 text-xs text-rose-200">
               Chain expiry {p.chain_expiry || 'missing'} does not match position expiry {p.expiry}
@@ -341,10 +478,8 @@ function PositionsPage({ snapshot }: { snapshot: Json | null }) {
               {(p.legs ?? []).map((leg: Json, i: number) => (
                 <tr key={i} className="border-t border-slate-800/60">
                   <td className="py-1 font-medium">{leg.strike} {leg.option_type}</td>
-                  <td>{leg.side}</td>
-                  <td>{leg.lots}</td>
-                  <td>{fmtNum(leg.entry_premium, 2)}</td>
-                  <td>{fmtNum(leg.current_premium, 2)}</td>
+                  <td>{leg.side}</td><td>{leg.lots}</td>
+                  <td>{fmtNum(leg.entry_premium, 2)}</td><td>{fmtNum(leg.current_premium, 2)}</td>
                   <td>{leg.current_source || '—'}</td>
                   <td>{fmtNum(leg.bid, 2)} / {fmtNum(leg.ask, 2)}</td>
                   <td>{fmtAge(leg.quote_age_s)}</td>
@@ -362,6 +497,7 @@ function PositionsPage({ snapshot }: { snapshot: Json | null }) {
           </div>
         </Card>
       ))}
+      <TradesHistory onAuthFail={onAuthFail} />
     </div>
   )
 }
@@ -681,6 +817,8 @@ function DecisionsPage({ onAuthFail }: { onAuthFail: () => void }) {
   const [date, setDate] = useState(todayIst())
   const [action, setAction] = useState('')
   const [symbol, setSymbol] = useState('')
+  const [reason, setReason] = useState('')
+  const [strategy, setStrategy] = useState('')
   const [items, setItems] = useState<Json[]>([])
   const [missing, setMissing] = useState(false)
   const [rejections, setRejections] = useState<Json[]>([])
@@ -695,6 +833,8 @@ function DecisionsPage({ onAuthFail }: { onAuthFail: () => void }) {
       const params = new URLSearchParams({ date, limit: '200' })
       if (action) params.set('action', action)
       if (symbol) params.set('symbol', symbol)
+      if (reason) params.set('reason', reason)
+      if (strategy) params.set('strategy', strategy)
       const data = await api<Json>(`/api/v1/decisions?${params.toString()}`)
       setItems(data.items ?? [])
       setMissing(Boolean(data.missing))
@@ -705,10 +845,14 @@ function DecisionsPage({ onAuthFail }: { onAuthFail: () => void }) {
       if (err instanceof ApiError && err.status === 401) onAuthFail()
       setError(err instanceof Error ? err.message : 'load failed')
     }
-  }, [date, action, symbol, onAuthFail])
+  }, [date, action, symbol, reason, strategy, onAuthFail])
 
   useEffect(() => { void load() }, [load])
-  useEffect(() => { setExpanded(null); setDetails({}); setDetailErrors({}) }, [date])
+  useEffect(() => {
+    const id = window.setInterval(() => { void load() }, 15000)
+    return () => window.clearInterval(id)
+  }, [load])
+  useEffect(() => { setExpanded(null); setDetails({}); setDetailErrors({}) }, [date, reason, strategy, action])
 
   function rowKey(row: Json, idx: number): string {
     return row.decision_id ? String(row.decision_id) : `legacy-${idx}`
@@ -747,14 +891,35 @@ function DecisionsPage({ onAuthFail }: { onAuthFail: () => void }) {
           <label className="text-xs text-slate-400">Symbol
             <input value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} placeholder="NIFTY"
               className="ml-2 w-28 rounded border border-slate-700 bg-slate-950 px-2 py-1" /></label>
+          <label className="text-xs text-slate-400">Strategy
+            <select value={strategy} onChange={(e) => setStrategy(e.target.value)}
+              className="ml-2 rounded border border-slate-700 bg-slate-950 px-2 py-1">
+              <option value="">all</option>
+              <option value="IRON_CONDOR">IRON_CONDOR</option>
+              <option value="CREDIT_SPREAD">CREDIT_SPREAD</option>
+              <option value="STRANGLE">STRANGLE</option>
+            </select></label>
+          <label className="text-xs text-slate-400">Reason
+            <select value={reason} onChange={(e) => setReason(e.target.value)}
+              className="ml-2 rounded border border-slate-700 bg-slate-950 px-2 py-1">
+              <option value="">all</option>
+              {Array.from(new Set(rejections.map((r: Json) => String(r.reason)))).filter(Boolean).map((r) => (
+                <option key={r} value={r}>{r}</option>
+              ))}
+            </select></label>
+          <button onClick={() => { setDate(todayIst()); setAction(''); setSymbol(''); setReason(''); setStrategy('') }}
+            className="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800">Today</button>
         </div>
         <ErrorBanner error={error} />
         {rejections.length > 0 && (
           <div className="mt-3 flex flex-wrap gap-2">
             {rejections.map((r: Json, i: number) => (
-              <Pill key={i} className="bg-slate-700/30 text-slate-300 ring-slate-600/40">
-                {r.symbol}:{r.strategy}:{r.reason} · {r.count}
-              </Pill>
+              <button key={i} onClick={() => { setReason(String(r.reason)); setAction('') }}
+                className="rounded">
+                <Pill className={`${reason === String(r.reason) ? 'bg-sky-500/20 text-sky-200 ring-sky-500/40' : 'bg-slate-700/30 text-slate-300 ring-slate-600/40'}`}>
+                  {r.symbol}:{r.strategy}:{r.reason} · {r.count}
+                </Pill>
+              </button>
             ))}
           </div>
         )}
@@ -963,6 +1128,216 @@ function LogsPage({ onAuthFail }: { onAuthFail: () => void }) {
   )
 }
 
+const MARKET_SYMBOLS = ['NIFTY', 'BANKNIFTY', 'SENSEX']
+
+function fmtCompact(v: any): string {
+  if (v === null || v === undefined) return '—'
+  const n = Number(v)
+  if (!Number.isFinite(n)) return '—'
+  const abs = Math.abs(n)
+  if (abs >= 1e7) return `${(n / 1e7).toFixed(2)} Cr`
+  if (abs >= 1e5) return `${(n / 1e5).toFixed(2)} L`
+  if (abs >= 1e3) return `${(n / 1e3).toFixed(1)}k`
+  return String(Math.round(n))
+}
+
+function MarketPage({ onAuthFail }: { onAuthFail: () => void }) {
+  const [symbol, setSymbol] = useState('NIFTY')
+  const [data, setData] = useState<Json | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    try {
+      setData(await api<Json>(`/api/v1/market/${symbol}/snapshot`))
+      setError(null)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'load failed')
+    }
+  }, [symbol, onAuthFail])
+  useEffect(() => {
+    void load()
+    const id = window.setInterval(() => { void load() }, 5000)
+    return () => window.clearInterval(id)
+  }, [load])
+
+  const snap = data?.snapshot as Json | undefined
+  const strikes = (data?.strikes as Json[] | undefined) ?? []
+
+  function legCells(leg: Json | null | undefined) {
+    if (!leg) return <><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></>
+    const hasBook = leg.bid !== null && leg.bid !== undefined && leg.ask !== null && leg.ask !== undefined
+    return (
+      <>
+        <td>{fmtNum(leg.ltp, 2)}</td>
+        <td className="text-xs text-slate-400">{hasBook ? `${fmtNum(leg.bid, 2)}/${fmtNum(leg.ask, 2)}` : '—'}</td>
+        <td>
+          {fmtCompact(leg.oi)}
+          {leg.oi_change !== null && leg.oi_change !== undefined && (
+            <span className={leg.oi_change >= 0 ? 'ml-1 text-emerald-400' : 'ml-1 text-rose-400'}>
+              ({leg.oi_change >= 0 ? '+' : ''}{fmtCompact(leg.oi_change)})
+            </span>
+          )}
+        </td>
+        <td>{fmtNum(leg.iv, 1)}</td>
+        <td>{fmtNum(leg.delta, 2)}</td>
+      </>
+    )
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        {MARKET_SYMBOLS.map((sym) => (
+          <button key={sym} onClick={() => setSymbol(sym)}
+            className={`rounded px-3 py-1 text-sm ${symbol === sym ? 'bg-sky-600 text-white' : 'border border-slate-700 text-slate-300 hover:bg-slate-800'}`}>
+            {sym}
+          </button>
+        ))}
+        <span className="ml-auto text-xs text-slate-500">auto-refresh 5s · as of {data?.as_of ? fmtIst(data.as_of) : '—'}</span>
+      </div>
+      <ErrorBanner error={error} />
+      {snap && (
+        <Card title={`${symbol} · expiry ${snap.expiry || '—'} · DTE ${snap.dte_business ?? '—'}`}
+          right={<Pill className={snap.chain_ok ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}>
+            {snap.chain_ok ? 'chain ok' : 'chain stale'} · age {fmtAge(snap.agg_age_s)}
+          </Pill>}>
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:grid-cols-6">
+            <KV label="Spot" value={snap.spot} />
+            <KV label="Change %" value={snap.change_pct} />
+            <KV label="Future" value={snap.future_ltp} />
+            <KV label="Basis" value={snap.basis} />
+            <KV label="ATM strike" value={snap.atm_strike} />
+            <KV label="Straddle" value={snap.atm_straddle} />
+            <KV label="ATM IV" value={snap.atm_iv} />
+            <KV label="PCR" value={snap.live_pcr} />
+            <KV label="Max pain" value={snap.max_pain} />
+            <KV label="Max OI CE / PE" value={`${fmtValue(snap.max_oi_ce)} / ${fmtValue(snap.max_oi_pe)}`} />
+            <KV label="GEX regime" value={snap.gex_regime} />
+            <KV label="GEX flip" value={snap.gex_flip_level} />
+          </div>
+        </Card>
+      )}
+      <Card title={`Chain ladder (${strikes.length} strikes · ${snap?.chain_fields ?? 0} legs)`}>
+        <div className="max-h-[65vh] overflow-auto">
+          <table className="w-full text-sm">
+            <thead className="sticky top-0 bg-slate-900 text-left text-xs uppercase text-slate-500">
+              <tr>
+                <th className="py-1" rowSpan={2}>Strike</th>
+                <th colSpan={5} className="border-l border-slate-800 pl-2 text-center text-emerald-400">CALL (CE)</th>
+                <th colSpan={5} className="border-l border-slate-800 pl-2 text-center text-rose-400">PUT (PE)</th>
+              </tr>
+              <tr className="text-[10px] text-slate-500">
+                <th className="border-l border-slate-800 pl-2">LTP</th><th>Bid/Ask</th><th>OI (Δ)</th><th>IV</th><th>Δ</th>
+                <th className="border-l border-slate-800 pl-2">LTP</th><th>Bid/Ask</th><th>OI (Δ)</th><th>IV</th><th>Δ</th>
+              </tr>
+            </thead>
+            <tbody>
+              {strikes.map((row: Json) => (
+                <tr key={row.strike} className={`border-t border-slate-800/60 ${row.is_atm ? 'bg-sky-950/40' : ''}`}>
+                  <td className="py-1 font-medium">{fmtNum(row.strike, 0)}{row.is_atm ? ' · ATM' : ''}</td>
+                  {legCells(row.ce)}
+                  {legCells(row.pe)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {strikes.length === 0 && <div className="py-2 text-sm text-slate-500">No live chain rows.</div>}
+      </Card>
+    </div>
+  )
+}
+
+function ResearchPage({ onAuthFail }: { onAuthFail: () => void }) {
+  const [shadow, setShadow] = useState<Json | null>(null)
+  const [lab, setLab] = useState<Json | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(async () => {
+    try {
+      const [s, l] = await Promise.all([
+        api<Json>('/api/v1/research/shadow'),
+        api<Json>('/api/v1/research/lab'),
+      ])
+      setShadow(s); setLab(l); setError(null)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setError(err instanceof Error ? err.message : 'load failed')
+    }
+  }, [onAuthFail])
+  useEffect(() => { void load() }, [load])
+
+  const summary = shadow?.summary as Json | undefined
+  const rows = (shadow?.rows as Json[] | undefined) ?? []
+  const runs = (lab?.runs as Json[] | undefined) ?? []
+  const forward = Number(summary?.forward_rows ?? 0)
+  const needed = Number(summary?.gate_needed ?? 30)
+  const pct = Math.min(100, needed > 0 ? (forward / needed) * 100 : 0)
+
+  return (
+    <div className="space-y-4">
+      <Card title="Shadow ledger — BANKNIFTY S-A (frozen rule)"
+        right={<button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800">Refresh</button>}>
+        <ErrorBanner error={error} />
+        {!shadow?.present ? <div className="text-sm text-slate-500">No shadow ledger yet (data/shadow/s_a.parquet).</div> : (
+          <>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <KV label="Forward trades" value={`${forward} / ${needed}`} />
+              <KV label="Forward P&L" value={fmtInr(summary?.forward_pnl, 2)} />
+              <KV label="In-sample trades" value={summary?.in_sample_rows} />
+              <KV label="In-sample P&L" value={fmtInr(summary?.in_sample_pnl, 2)} />
+            </div>
+            <div className="mt-3 h-2 w-full rounded bg-slate-800">
+              <div className="h-2 rounded bg-sky-500" style={{ width: `${pct}%` }} />
+            </div>
+            <div className="mt-1 text-[11px] text-slate-500">Promotion gate: ≥ {needed} forward trades with bootstrap CI &gt; 0 after 2× costs. Forward rows only count from 2026-12-16.</div>
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="text-left text-xs uppercase text-slate-500">
+                  <tr><th className="py-1">Date</th><th>Bucket</th><th>Symbol</th><th>P&amp;L</th><th>R</th><th>Exit</th></tr>
+                </thead>
+                <tbody>
+                  {rows.map((r: Json, i: number) => {
+                    const pnl = r.net_pnl ?? r.pnl
+                    return (
+                      <tr key={i} className="border-t border-slate-800/60">
+                        <td className="py-1">{String(r.date ?? '—')}</td>
+                        <td><Pill className={r.bucket === 'forward' ? 'bg-sky-500/15 text-sky-300 ring-sky-500/30' : 'bg-slate-600/20 text-slate-400 ring-slate-600/40'}>{String(r.bucket)}</Pill></td>
+                        <td>{String(r.symbol ?? '—')}</td>
+                        <td className={(pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(pnl, 2)}</td>
+                        <td>{fmtNum(r.r_multiple, 2)}</td>
+                        <td className="text-slate-400">{String(r.exit_reason ?? '—')}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </Card>
+      <Card title={`Strategy lab runs (${runs.length})`}>
+        {runs.length === 0 ? <div className="text-sm text-slate-500">No lab runs found.</div> : (
+          <div className="space-y-3">
+            {runs.map((run: Json) => (
+              <div key={String(run.name)} className="rounded border border-slate-800 bg-slate-950/40 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-medium text-slate-200">{String(run.name)}</span>
+                  <span className="text-xs text-slate-500">{fmtIst(String(run.modified))}</span>
+                </div>
+                {Array.isArray(run.preview) && run.preview.length > 0 && (
+                  <pre className="mt-2 overflow-auto whitespace-pre-wrap rounded bg-slate-950 p-2 text-[11px] text-slate-400">{run.preview.join('\n')}</pre>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+    </div>
+  )
+}
+
 export default function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [checking, setChecking] = useState(true)
@@ -996,7 +1371,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen">
-      <TopBar session={session} snapshot={snapshot} tab={tab} setTab={setTab} onLogout={() => void onLogout()} />
+      <TopBar session={session} snapshot={snapshot} tab={tab} setTab={setTab}
+        onLogout={() => void onLogout()} onAuthFail={onAuthFail} />
       <main className="mx-auto max-w-7xl space-y-4 p-4">
         <div className="flex items-center justify-between text-xs text-slate-500">
           <span>as of {snapshot?.overview?.as_of ? fmtIst(snapshot.overview.as_of) : '—'}</span>
@@ -1004,8 +1380,10 @@ export default function App() {
         </div>
         <ErrorBanner error={error} />
         {tab === 'overview' && <OverviewPage snapshot={snapshot} />}
-        {tab === 'positions' && <PositionsPage snapshot={snapshot} />}
+        {tab === 'positions' && <PositionsPage snapshot={snapshot} session={session} onAuthFail={onAuthFail} />}
+        {tab === 'market' && <MarketPage onAuthFail={onAuthFail} />}
         {tab === 'decisions' && <DecisionsPage onAuthFail={onAuthFail} />}
+        {tab === 'research' && <ResearchPage onAuthFail={onAuthFail} />}
         {tab === 'config' && <ConfigPage session={session} onAuthFail={onAuthFail} />}
         {tab === 'audit' && <AuditPage onAuthFail={onAuthFail} />}
         {tab === 'logs' && <LogsPage onAuthFail={onAuthFail} />}

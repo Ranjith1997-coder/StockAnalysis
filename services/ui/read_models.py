@@ -600,3 +600,175 @@ def build_snapshot(redis, settings: Settings, now: datetime | None = None) -> di
         "overview": get_overview(redis, settings, now),
         "positions": get_positions(redis, settings, now),
     }
+
+
+def get_market_snapshot(redis, settings: Settings, symbol: str,
+                        now: datetime | None = None) -> dict:
+    """Live chain ladder for one index from the expiry-keyed options_live hash."""
+    symbol = str(symbol or "").upper()
+    if symbol not in constant.LIVE_OPTIONS_INDICES:
+        raise ValueError(f"unknown symbol {symbol!r}")
+    now = _now(now)
+    now_ts = now.timestamp()
+    agg = redis.hgetall(f"data:options_agg:{symbol}") or {}
+    tick = redis.hgetall(f"data:tick:{symbol}") or {}
+    futures = redis.hgetall(f"data:futures_live:{symbol}") or {}
+    gex = redis.hgetall(f"data:gex_state:{symbol}") or {}
+    expiry = str(agg.get("expiry") or "")[:10]
+    live = redis.hgetall(f"data:options_live:{symbol}:{expiry}") if expiry else {}
+
+    strikes: dict[float, dict] = {}
+    for field, raw in (live or {}).items():
+        if "_" not in str(field):
+            continue
+        try:
+            strike_str, option_type = str(field).rsplit("_", 1)
+            strike = float(strike_str)
+            tick_data = json.loads(raw) if isinstance(raw, str) else raw
+        except (ValueError, TypeError) as exc:
+            logger.debug("[ui-read] bad chain row %s %s: %s", symbol, field, exc)
+            continue
+        if option_type not in ("CE", "PE") or not isinstance(tick_data, dict):
+            continue
+        bid = _f(tick_data.get("bid"))
+        ask = _f(tick_data.get("ask"))
+        two_sided = bool(bid and ask and ask >= bid)
+        mid = round((bid + ask) / 2.0, 2) if two_sided else None
+        recv = _f(tick_data.get("recv_ts"))
+        row = {
+            "ltp": _f(tick_data.get("ltp")),
+            "bid": bid, "ask": ask, "mid": mid,
+            "spread_ticks": round((ask - bid) / 0.05, 1) if two_sided else None,
+            "quote_age_s": round(max(0.0, now_ts - recv), 1) if recv is not None else None,
+            "bid_qty1": tick_data.get("bid_qty1"),
+            "ask_qty1": tick_data.get("ask_qty1"),
+            "oi": _f(tick_data.get("oi")),
+            "open_oi": _f(tick_data.get("open_oi")),
+            "prev_oi": _f(tick_data.get("prev_oi")),
+            "has_oi": bool(tick_data.get("has_oi", True)),
+            "volume": _f(tick_data.get("volume")),
+            "iv": _f(tick_data.get("iv")),
+            "delta": _f(tick_data.get("delta")),
+            "gamma": _f(tick_data.get("gamma")),
+            "theta": _f(tick_data.get("theta")),
+            "vega": _f(tick_data.get("vega")),
+        }
+        oi0, oi1 = row["open_oi"], row["oi"]
+        row["oi_change"] = round(oi1 - oi0, 2) if (oi0 is not None and oi1 is not None) else None
+        strikes.setdefault(strike, {"strike": strike, "ce": None, "pe": None})[
+            option_type.lower()] = row
+
+    atm = _f(agg.get("atm_strike"))
+    ladder = []
+    for strike in sorted(strikes):
+        item = strikes[strike]
+        item["is_atm"] = bool(atm is not None and abs(strike - atm) < 1e-6)
+        item["atm_distance"] = round(strike - atm, 2) if atm is not None else None
+        ladder.append(item)
+
+    spot = _f(tick.get("last_price"))
+    prev_close = _f(tick.get("close"))
+    change_pct = _f(tick.get("change"))
+    if change_pct is None and spot is not None and prev_close:
+        change_pct = round((spot - prev_close) / prev_close * 100.0, 3)
+    fut_ltp = _f(futures.get("current_ltp"))
+    basis = round(fut_ltp - spot, 2) if (fut_ltp is not None and spot is not None) else None
+    snapshot = {
+        "symbol": symbol, "expiry": expiry,
+        "spot": spot, "change_pct": change_pct,
+        "future_ltp": fut_ltp, "basis": basis,
+        "dte_business": _i(agg.get("dte_business")),
+        "atm_strike": atm,
+        "atm_straddle": _f(agg.get("atm_straddle_premium")),
+        "atm_iv": _f(agg.get("atm_iv")),
+        "live_pcr": _f(agg.get("live_pcr")),
+        "max_pain": _f(agg.get("max_pain_strike")),
+        "max_oi_ce": _f(agg.get("max_oi_ce_strike")),
+        "max_oi_pe": _f(agg.get("max_oi_pe_strike")),
+        "gex_total": _f(gex.get("gex_total")),
+        "gex_regime": gex.get("gex_regime"),
+        "gex_flip_level": _f(gex.get("gex_flip_level")),
+        "agg_age_s": _age_s(agg.get("last_updated"), now_ts),
+        "chain_ok": bool(expiry) and expiry >= now.date().isoformat(),
+        "chain_fields": len(live or {}),
+    }
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "as_of": now.isoformat(timespec="seconds"),
+        "snapshot": snapshot,
+        "strikes": ladder,
+    }
+
+
+def get_shadow_state(settings: Settings, forward_start: str = "2026-12-16") -> dict:
+    path = Path(settings.data_dir) / "shadow" / "s_a.parquet"
+    if not path.exists():
+        return {"schema_version": SCHEMA_VERSION, "present": False, "rows": [],
+                "summary": {"forward_rows": 0, "in_sample_rows": 0,
+                            "forward_pnl": 0.0, "in_sample_pnl": 0.0,
+                            "gate_needed": 30}}
+    try:
+        frame = pd.read_parquet(path)
+    except Exception as exc:
+        logger.warning("[ui-read] shadow ledger unreadable: %s", exc)
+        return {"schema_version": SCHEMA_VERSION, "present": False, "rows": [],
+                "summary": {"forward_rows": 0, "in_sample_rows": 0,
+                            "forward_pnl": 0.0, "in_sample_pnl": 0.0,
+                            "gate_needed": 30}}
+    pnl_col = "net_pnl" if "net_pnl" in frame.columns else (
+        "pnl" if "pnl" in frame.columns else None)
+    rows = []
+    for row in frame.to_dict("records"):
+        clean = {k: _json_safe(v) for k, v in row.items()}
+        rows.append(clean)
+
+    def _pnl(records):
+        if not pnl_col:
+            return 0.0
+        total = 0.0
+        for rec in records:
+            val = rec.get(pnl_col)
+            if isinstance(val, (int, float)) and val == val:
+                total += float(val)
+        return round(total, 2)
+
+    forward = [r for r in rows if str(r.get("date") or "") >= forward_start]
+    in_sample = [r for r in rows if str(r.get("date") or "") < forward_start]
+    for r in rows:
+        r["bucket"] = "forward" if str(r.get("date") or "") >= forward_start else "in_sample"
+    rows.sort(key=lambda r: str(r.get("date") or ""), reverse=True)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "present": True,
+        "rows": rows,
+        "summary": {
+            "forward_rows": len(forward), "in_sample_rows": len(in_sample),
+            "forward_pnl": _pnl(forward), "in_sample_pnl": _pnl(in_sample),
+            "forward_wins": sum(1 for r in forward
+                                if pnl_col and isinstance(r.get(pnl_col), (int, float)) and r[pnl_col] > 0),
+            "gate_needed": 30,
+        },
+    }
+
+
+def get_lab_runs(settings: Settings, limit: int = 10) -> dict:
+    root = Path(settings.data_dir) / "backtest_results" / "strategy_lab"
+    if not root.exists():
+        return {"schema_version": SCHEMA_VERSION, "runs": []}
+    runs = []
+    for path in sorted((p for p in root.iterdir() if p.is_dir()),
+                       key=lambda p: p.stat().st_mtime, reverse=True)[:max(1, min(limit, 50))]:
+        preview = []
+        report = path / "report.md"
+        if report.exists():
+            try:
+                preview = report.read_text(encoding="utf-8").splitlines()[:12]
+            except OSError as exc:
+                logger.debug("[ui-read] lab report unreadable %s: %s", report, exc)
+        runs.append({
+            "name": path.name,
+            "modified": datetime.fromtimestamp(path.stat().st_mtime, IST_TZ).isoformat(timespec="seconds"),
+            "files": sorted(p.name for p in path.iterdir())[:20],
+            "preview": preview,
+        })
+    return {"schema_version": SCHEMA_VERSION, "runs": runs}

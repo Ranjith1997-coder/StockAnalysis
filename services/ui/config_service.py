@@ -100,3 +100,59 @@ def update_paper_config(redis, audit, *, key: str, value, user: str, ip: str,
         "result": "ok",
     })
     return {"key": key, "value": parsed, "applied": True, "audit_ts": entry["ts"]}
+
+
+ENTRY_GATE_KEY = "paper:entry_gate"
+
+
+class ActionValidationError(ValueError):
+    """Invalid operator action (mode, target or missing typed confirmation)."""
+
+
+def set_entry_gate(redis, audit, *, mode: str, user: str, ip: str,
+                   confirm: str, reason: str = "") -> dict:
+    normalized = str(mode or "").upper().strip()
+    if normalized not in ("OPEN", "PAUSED"):
+        raise ActionValidationError("mode must be OPEN or PAUSED")
+    expected = "PAUSE" if normalized == "PAUSED" else "RESUME"
+    if str(confirm or "").strip().upper() != expected:
+        raise ActionValidationError(f"type {expected} to confirm")
+    before = str(redis.get(ENTRY_GATE_KEY) or "OPEN")
+    redis.set(ENTRY_GATE_KEY, normalized)
+    redis.xadd(COMMANDS_STREAM,
+               {"command": "pause" if normalized == "PAUSED" else "resume"}, maxlen=100)
+    audit.record({
+        "user": user, "ip": ip, "action": "entry_gate",
+        "entity": "paper.entry_gate", "before": before, "after": normalized,
+        "reason": (reason or "").strip() or f"confirmed {expected}", "result": "ok",
+    })
+    return {"ok": True, "entry_gate": normalized}
+
+
+def request_close(redis, audit, *, position_id: str, user: str, ip: str,
+                  confirm: str) -> dict:
+    if str(confirm or "").strip().upper() != "CLOSE":
+        raise ActionValidationError("type CLOSE to confirm")
+    if not position_id or position_id == "all":
+        raise ActionValidationError("position_id is required (use flatten for all)")
+    if redis.hget("paper:positions:open", position_id) is None:
+        raise ActionValidationError("position not found")
+    redis.xadd(COMMANDS_STREAM, {"command": "close", "position_id": position_id}, maxlen=100)
+    audit.record({
+        "user": user, "ip": ip, "action": "close_position",
+        "entity": f"paper.position.{position_id}", "before": "open",
+        "after": "close requested", "reason": "confirmed CLOSE", "result": "queued",
+    })
+    return {"ok": True, "queued": True, "position_id": position_id}
+
+
+def request_flatten(redis, audit, *, user: str, ip: str, confirm: str) -> dict:
+    if str(confirm or "").strip().upper() != "FLATTEN":
+        raise ActionValidationError("type FLATTEN to confirm")
+    redis.xadd(COMMANDS_STREAM, {"command": "close", "position_id": "all"}, maxlen=100)
+    audit.record({
+        "user": user, "ip": ip, "action": "flatten_all", "entity": "paper.positions",
+        "before": "open", "after": "close all requested", "reason": "confirmed FLATTEN",
+        "result": "queued",
+    })
+    return {"ok": True, "queued": True, "position_id": "all"}

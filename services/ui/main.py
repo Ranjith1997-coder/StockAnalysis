@@ -35,19 +35,26 @@ from services.ui.auth import (
     verify_session_token,
 )
 from services.ui.config_service import (
+    ActionValidationError,
     ConfigValidationError,
     paper_config_state,
+    request_close,
+    request_flatten,
+    set_entry_gate,
     update_paper_config,
 )
 from services.ui.read_models import (
     build_snapshot,
     get_decision_detail,
     get_decisions,
+    get_lab_runs,
     get_logs,
+    get_market_snapshot,
     get_ops_state,
     get_overview,
     get_positions,
     get_rejections,
+    get_shadow_state,
     get_trades,
 )
 from services.ui.settings import Settings
@@ -68,6 +75,21 @@ class ConfigUpdateBody(BaseModel):
     key: str
     value: str | int | float
     reason: str = ""
+
+
+class EntryGateBody(BaseModel):
+    mode: str
+    confirm: str
+    reason: str = ""
+
+
+class CloseBody(BaseModel):
+    position_id: str
+    confirm: str
+
+
+class FlattenBody(BaseModel):
+    confirm: str
 
 
 def _redis(request: Request):
@@ -232,6 +254,62 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
     async def rejections(request: Request, date: str | None = None,
                          session: Session = Depends(current_session)):
         return await _read(get_rejections, _redis(request), date_str=date)
+
+    @app.get("/api/v1/market/{symbol}/snapshot")
+    async def market_snapshot(symbol: str, request: Request,
+                              session: Session = Depends(current_session)):
+        return await _read(get_market_snapshot, _redis(request), _settings(request), symbol)
+
+    @app.get("/api/v1/research/shadow")
+    async def research_shadow(request: Request, session: Session = Depends(current_session)):
+        return await _read(get_shadow_state, _settings(request))
+
+    @app.get("/api/v1/research/lab")
+    async def research_lab(request: Request, session: Session = Depends(current_session)):
+        return await _read(get_lab_runs, _settings(request))
+
+    async def _action(fn, *args, **kwargs):
+        try:
+            return await run_in_threadpool(fn, *args, **kwargs)
+        except ActionValidationError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("[ui] action failed: %s", exc)
+            raise HTTPException(503, "action backend unavailable") from exc
+
+    @app.post("/api/v1/actions/entry-gate")
+    async def action_entry_gate(body: EntryGateBody, request: Request,
+                                session: Session = Depends(require_write)):
+        result = await _action(
+            set_entry_gate, _redis(request), request.app.state.audit,
+            mode=body.mode, confirm=body.confirm, reason=body.reason,
+            user=session.subject, ip=_client_ip(request),
+        )
+        logger.info("[ui] entry gate -> %s by %s", result.get("entry_gate"), session.subject)
+        return result
+
+    @app.post("/api/v1/actions/close")
+    async def action_close(body: CloseBody, request: Request,
+                           session: Session = Depends(require_write)):
+        result = await _action(
+            request_close, _redis(request), request.app.state.audit,
+            position_id=body.position_id, confirm=body.confirm,
+            user=session.subject, ip=_client_ip(request),
+        )
+        logger.info("[ui] close requested for %s by %s", body.position_id, session.subject)
+        return result
+
+    @app.post("/api/v1/actions/flatten")
+    async def action_flatten(body: FlattenBody, request: Request,
+                             session: Session = Depends(require_write)):
+        result = await _action(
+            request_flatten, _redis(request), request.app.state.audit,
+            confirm=body.confirm, user=session.subject, ip=_client_ip(request),
+        )
+        logger.warning("[ui] FLATTEN ALL requested by %s", session.subject)
+        return result
 
     @app.get("/api/v1/config/paper")
     async def config_paper(request: Request, session: Session = Depends(current_session)):
