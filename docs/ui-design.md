@@ -386,7 +386,8 @@ Each screen: panels, data source, refresh, actions.
 
 ### 6.4 Signals & Decisions
 
-> Alerts inbox + Web Push design: [`alerts-design.md`](./alerts-design.md).
+> Alerts inbox + Telegram escalation design: [`alerts-design.md`](./alerts-design.md).
+> Revamp (per-stock alert views, Intraday/Positional toggle, activity heatmap, Day Info tab): [`alerts-revamp-design.md`](./alerts-revamp-design.md).
 
 > Deep-dive: every decision row expands into the full criteria trace — see
 > [`decision-detail-design.md`](./decision-detail-design.md).
