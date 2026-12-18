@@ -38,6 +38,7 @@ from lib.alerts import (
     list_alerts,
 )
 from lib.daily_info import list_daily_dates, load_daily_info
+from lib.fno.option_math import daily_expected_move, expected_move_sigma
 from lib import live_quotes, market_hours, score_index, sector_rrg
 from lib.pulse import (
     day_snapshots as pulse_day_snapshots,
@@ -127,6 +128,73 @@ def _age_s(raw, now_ts: float) -> float | None:
         return None
 
 
+def _iv_pct(value) -> float | None:
+    v = _f(value)
+    if v is None:
+        return None
+    if 0 < v <= 1:
+        v *= 100.0
+    return round(v, 2)
+
+
+def _ivp_normalize(value) -> float | None:
+    v = _f(value)
+    if v is None:
+        return None
+    if v <= 1:
+        v *= 100.0
+    return round(v, 1)
+
+
+def _ivp_label(ivp: float | None) -> str | None:
+    if ivp is None:
+        return None
+    if ivp < 10:
+        return "VERY_LOW"
+    if ivp < 20:
+        return "LOW"
+    if ivp > 85:
+        return "VERY_HIGH"
+    if ivp > 70:
+        return "HIGH"
+    return "NORMAL"
+
+
+def _vix_regime(vix: float | None) -> str:
+    if vix is None:
+        return "UNKNOWN"
+    if vix < 13:
+        return "CALM"
+    if vix < 18:
+        return "NORMAL"
+    if vix < 25:
+        return "ELEVATED"
+    return "PANIC"
+
+
+def _india_vix(redis, now: datetime) -> dict | None:
+    try:
+        tick = redis.hgetall("data:tick:INDIA_VIX") or {}
+    except Exception as exc:
+        logger.debug("[ui-read] india vix read failed: %s", exc)
+        return None
+    spot = _f(tick.get("last_price"))
+    if spot is None:
+        return None
+    prev_close = _f(tick.get("close"))
+    change = _f(tick.get("change"))
+    if change is None and prev_close:
+        change = round((spot - prev_close) / prev_close * 100.0, 3)
+    age = _age_s(tick.get("timestamp"), now.timestamp())
+    return {
+        "symbol": "INDIA_VIX", "spot": spot,
+        "change_pct": round(change, 3) if change is not None else None,
+        "prev_close": prev_close,
+        "regime": _vix_regime(spot),
+        "age_s": round(age, 1) if age is not None else None,
+    }
+
+
 def _indices(redis, session: dict, now: datetime) -> list[dict]:
     now_ts = now.timestamp()
     today = session["date"]
@@ -135,6 +203,8 @@ def _indices(redis, session: dict, now: datetime) -> list[dict]:
         try:
             agg = redis.hgetall(f"data:options_agg:{symbol}") or {}
             tick = redis.hgetall(f"data:tick:{symbol}") or {}
+            futures = redis.hgetall(f"data:futures_live:{symbol}") or {}
+            gex = redis.hgetall(f"data:gex_state:{symbol}") or {}
         except Exception as exc:
             logger.warning("[ui-read] index read failed for %s: %s", symbol, exc)
             out.append({"symbol": symbol, "dq": "ERROR", "error": "redis read failed"})
@@ -163,17 +233,46 @@ def _indices(redis, session: dict, now: datetime) -> list[dict]:
             dq = "DEGRADED"
         else:
             dq = "OK"
+        dte_business = _i(agg.get("dte_business"))
+        straddle = _f(agg.get("atm_straddle_premium"))
+        sigma = expected_move_sigma(straddle) if straddle else None
+        exp_move_1d = daily_expected_move(straddle, dte_business) if straddle else None
+        fut_ltp = _f(futures.get("current_ltp"))
+        if fut_ltp is None:
+            fut_ltp = _f(agg.get("future_price"))
+        basis = round(fut_ltp - spot, 2) if (fut_ltp is not None and spot is not None) else None
+        pcr_raw = _f(agg.get("live_pcr"))
+        pcr = round(pcr_raw, 3) if (pcr_raw is not None and pcr_raw > 0) else None
+        ivp = _ivp_normalize(agg.get("atm_iv_percentile"))
         out.append({
             "symbol": symbol,
             "spot": spot,
             "change_pct": round(change, 3) if change is not None else None,
             "expiry": expiry,
-            "dte_business": _i(agg.get("dte_business")),
+            "dte_business": dte_business,
             "dte_calendar": _i(agg.get("dte_calendar")),
             "atm_strike": _f(agg.get("atm_strike")),
-            "straddle": _f(agg.get("atm_straddle_premium")),
-            "atm_iv": _f(agg.get("atm_iv")),
-            "live_pcr": _f(agg.get("live_pcr")),
+            "straddle": straddle,
+            "atm_iv": _iv_pct(agg.get("atm_iv")),
+            "atm_iv_ce": _iv_pct(agg.get("atm_iv_ce")),
+            "atm_iv_pe": _iv_pct(agg.get("atm_iv_pe")),
+            "ivp": ivp,
+            "ivp_label": _ivp_label(ivp),
+            "iv_skew": round(_f(agg.get("iv_skew")), 2) if _f(agg.get("iv_skew")) is not None else None,
+            "live_pcr": pcr_raw,
+            "pcr": pcr,
+            "max_pain": _f(agg.get("max_pain_strike")),
+            "max_oi_ce_strike": _f(agg.get("max_oi_ce_strike")),
+            "max_oi_pe_strike": _f(agg.get("max_oi_pe_strike")),
+            "exp_move_1d": round(exp_move_1d, 2) if exp_move_1d else None,
+            "exp_move_sigma": round(sigma, 2) if sigma else None,
+            "exp_move_low": round(spot - sigma, 2) if (sigma and spot is not None) else None,
+            "exp_move_high": round(spot + sigma, 2) if (sigma and spot is not None) else None,
+            "future_ltp": round(fut_ltp, 2) if fut_ltp is not None else None,
+            "basis": basis,
+            "gex_total": _f(gex.get("gex_total")),
+            "gex_regime": str(gex.get("gex_regime") or "").upper() or None,
+            "gex_flip_level": _f(gex.get("gex_flip_level")),
             "agg_age_s": round(age, 1) if age is not None else None,
             "chain_ok": chain_ok,
             "keyed_fields": keyed_fields,
@@ -661,6 +760,7 @@ def get_overview(redis, settings: Settings, now: datetime | None = None) -> dict
         "as_of": now.isoformat(timespec="seconds"),
         "session": {**session, "deployed_sha": deployed_sha},
         "indices": indices,
+        "india_vix": _india_vix(redis, now),
         "services": services,
         "account": account,
         "positions": positions,

@@ -55,8 +55,18 @@ def _seed_redis():
         "expiry": "2026-12-22", "last_updated": str(now_ts - 2),
         "dte_business": "4", "dte_calendar": "6", "atm_strike": "25750.0",
         "atm_straddle_premium": "120.0", "atm_iv": "13.5", "live_pcr": "0.9",
+        "atm_iv_ce": "0.134", "atm_iv_pe": "0.136", "iv_skew": "0.2",
+        "atm_iv_percentile": "0.21", "max_pain_strike": "25700.0",
+        "max_oi_ce_strike": "25800.0", "max_oi_pe_strike": "25700.0",
     })
     redis.hset("data:tick:NIFTY", mapping={"last_price": "25793.95", "close": "25600.0"})
+    redis.hset("data:futures_live:NIFTY", mapping={"current_ltp": "25850.0"})
+    redis.hset("data:gex_state:NIFTY", mapping={
+        "gex_total": "8200.5", "gex_regime": "POSITIVE", "gex_flip_level": "25750.0",
+    })
+    redis.hset("data:tick:INDIA_VIX", mapping={
+        "last_price": "13.39", "close": "14.16", "change": "-5.44", "timestamp": str(now_ts - 2),
+    })
     redis.hset("data:options_live:NIFTY:2026-12-22", mapping={
         "24000.0_PE": json.dumps({"ltp": 78.0, "bid": 77.5, "ask": 78.5,
                                   "bid_qty1": 100, "ask_qty1": 120,
@@ -104,7 +114,21 @@ def test_overview_shape_dq_and_services(tmp_path):
     assert idx["NIFTY"]["expiry"] == "2026-12-22"
     assert idx["NIFTY"]["keyed_fields"] == 2
     assert idx["NIFTY"]["change_pct"] == pytest.approx(0.7576, abs=0.001)
+    nifty = idx["NIFTY"]
+    assert nifty["atm_iv"] == 13.5 and nifty["atm_iv_ce"] == 13.4 and nifty["atm_iv_pe"] == 13.6
+    assert nifty["ivp"] == 21.0 and nifty["ivp_label"] == "NORMAL" and nifty["iv_skew"] == 0.2
+    assert nifty["pcr"] == 0.9 and nifty["max_pain"] == 25700.0
+    assert nifty["max_oi_ce_strike"] == 25800.0 and nifty["max_oi_pe_strike"] == 25700.0
+    assert nifty["exp_move_1d"] == 60.0 and nifty["exp_move_sigma"] == 150.0
+    assert nifty["exp_move_low"] == 25643.95 and nifty["exp_move_high"] == 25943.95
+    assert nifty["future_ltp"] == 25850.0 and nifty["basis"] == pytest.approx(56.05, abs=0.01)
+    assert nifty["gex_total"] == 8200.5 and nifty["gex_regime"] == "POSITIVE"
+    assert nifty["gex_flip_level"] == 25750.0
+    vix = data["india_vix"]
+    assert vix["symbol"] == "INDIA_VIX" and vix["spot"] == 13.39
+    assert vix["regime"] == "NORMAL" and vix["change_pct"] == pytest.approx(-5.44, abs=0.01)
     assert idx["BANKNIFTY"]["chain_ok"] is False and idx["BANKNIFTY"]["dq"] == "STALE"
+    assert idx["BANKNIFTY"]["pcr"] is None
     assert idx["SENSEX"]["dq"] == "STALE"
     services = {s["name"]: s for s in data["services"]}
     assert services["market-data"]["ok"] is True

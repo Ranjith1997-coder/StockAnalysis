@@ -55,6 +55,46 @@ function dqTone(dq: string): string {
   return 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
 }
 
+function toNumOrNull(v: unknown): number | null {
+  if (v === null || v === undefined || v === '') return null
+  const n = Number(v)
+  return Number.isFinite(n) ? n : null
+}
+
+function vixTone(regime: string | null | undefined): string {
+  if (regime === 'CALM') return 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
+  if (regime === 'NORMAL') return 'bg-sky-500/15 text-sky-300 ring-sky-500/30'
+  if (regime === 'ELEVATED') return 'bg-amber-500/15 text-amber-300 ring-amber-500/30'
+  if (regime === 'PANIC') return 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+  return 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
+}
+
+function ivpTone(label: string | null | undefined): string {
+  if (label === 'VERY_LOW' || label === 'LOW') return 'bg-sky-500/15 text-sky-300 ring-sky-500/30'
+  if (label === 'HIGH') return 'bg-amber-500/15 text-amber-300 ring-amber-500/30'
+  if (label === 'VERY_HIGH') return 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+  return 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
+}
+
+function gexTone(regime: string | null | undefined): string {
+  if (regime === 'POSITIVE') return 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
+  if (regime === 'NEGATIVE') return 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+  return 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
+}
+
+function CockpitMetric({ label, value, sub, badge }: { label: string; value: string; sub?: string; badge?: React.ReactNode }) {
+  return (
+    <div className="rounded border border-slate-800 bg-slate-950/50 p-2">
+      <div className="flex items-center justify-between gap-1">
+        <span className="text-[10px] uppercase tracking-wide text-slate-500">{label}</span>
+        {badge}
+      </div>
+      <div className="mt-0.5 truncate font-mono text-xs text-slate-100" title={value}>{value}</div>
+      {sub && <div className="mt-0.5 truncate text-[10px] text-slate-500" title={sub}>{sub}</div>}
+    </div>
+  )
+}
+
 function Pill({ className = '', children }: { className?: string; children: React.ReactNode }) {
   return (
     <span className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${className}`}>
@@ -409,6 +449,30 @@ function OverviewPage({ snapshot, onOpenMarket }: {
               </button>
             )
           })}
+          {o.india_vix && (() => {
+            const vix = o.india_vix as Json
+            const chg = toNumOrNull(vix.change_pct)
+            return (
+              <div className="rounded border border-slate-800 bg-slate-950/50 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-semibold text-slate-100">INDIA VIX</span>
+                  <Pill className={vixTone(String(vix.regime || ''))}>{String(vix.regime || '—')}</Pill>
+                </div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-xl font-semibold">{fmtNum(vix.spot, 2)}</span>
+                  {chg !== null && (
+                    <span className={chg >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                      {chg >= 0 ? '+' : ''}{fmtNum(chg, 2)}%
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500">India volatility gauge</div>
+                <div className="mt-1 text-[11px] text-slate-500">
+                  prev {fmtNum(vix.prev_close, 2)} · updated {fmtAge(vix.age_s as number | null)}
+                </div>
+              </div>
+            )
+          })()}
         </div>
         {breadth && (
           <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-slate-400">
@@ -433,6 +497,85 @@ function OverviewPage({ snapshot, onOpenMarket }: {
             Indian market closed — indices, movers and breadth are the final session snapshot ({current ? fmtTimeIst(String(current.ts)) : '—'}). World markets and commodities below stay live.
           </div>
         )}
+      </Card>
+
+      <Card title="Index options cockpit" right={
+        <span className="text-[11px] text-slate-500">Click an index to open the live chain</span>
+      }>
+        {((o.indices as Json[] | undefined) ?? []).length === 0
+          ? <div className="text-sm text-slate-500">No options data.</div>
+          : (
+            <div className="grid gap-3 xl:grid-cols-3">
+              {((o.indices as Json[] | undefined) ?? []).map((idx: Json) => {
+                const symbol = String(idx.symbol)
+                const chg = toNumOrNull(idx.change_pct)
+                const spot = toNumOrNull(idx.spot)
+                const atmIv = toNumOrNull(idx.atm_iv)
+                const ivp = toNumOrNull(idx.ivp)
+                const ivpLabel = idx.ivp_label ? String(idx.ivp_label) : null
+                const straddle = toNumOrNull(idx.straddle)
+                const exp1d = toNumOrNull(idx.exp_move_1d)
+                const sigma = toNumOrNull(idx.exp_move_sigma)
+                const low = toNumOrNull(idx.exp_move_low)
+                const high = toNumOrNull(idx.exp_move_high)
+                const pcr = toNumOrNull(idx.pcr)
+                const maxPain = toNumOrNull(idx.max_pain)
+                const maxCe = toNumOrNull(idx.max_oi_ce_strike)
+                const maxPe = toNumOrNull(idx.max_oi_pe_strike)
+                const basis = toNumOrNull(idx.basis)
+                const future = toNumOrNull(idx.future_ltp)
+                const gexRegime = idx.gex_regime ? String(idx.gex_regime) : null
+                const gexTotal = toNumOrNull(idx.gex_total)
+                const gexFlip = toNumOrNull(idx.gex_flip_level)
+                const skew = toNumOrNull(idx.iv_skew)
+                const ivCe = toNumOrNull(idx.atm_iv_ce)
+                const ivPe = toNumOrNull(idx.atm_iv_pe)
+                const mpDev = maxPain && spot ? ((spot - maxPain) / maxPain) * 100 : null
+                return (
+                  <button key={symbol} onClick={() => onOpenMarket(symbol)}
+                    className="rounded border border-slate-800 bg-slate-950/40 p-3 text-left hover:border-slate-600">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-baseline gap-2">
+                        <span className="text-base font-semibold text-slate-100">{symbol}</span>
+                        <span className="font-mono text-sm text-slate-200">{fmtNum(spot, 2)}</span>
+                        {chg !== null && (
+                          <span className={`text-xs font-mono ${chg >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {chg >= 0 ? '+' : ''}{fmtNum(chg, 2)}%
+                          </span>
+                        )}
+                      </div>
+                      <Pill className={dqTone(String(idx.dq))}>{String(idx.dq)}</Pill>
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-slate-500">
+                      <span>exp {String(idx.expiry || '—')}</span>
+                      <span>· DTE {idx.dte_business ?? '—'}</span>
+                      <span>· ATM {fmtNum(idx.atm_strike, 0)}</span>
+                      <span>· agg {fmtAge(idx.agg_age_s as number | null)}</span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      <CockpitMetric label="ATM IV" value={atmIv !== null ? `${fmtNum(atmIv, 1)}%` : '—'}
+                        badge={ivpLabel ? <Pill className={ivpTone(ivpLabel)}>{ivpLabel}</Pill> : undefined}
+                        sub={ivp !== null ? `IVP ${fmtNum(ivp, 0)} · ${ivpLabel || '—'}` : 'IV percentile —'} />
+                      <CockpitMetric label="PCR" value={pcr !== null ? fmtNum(pcr, 2) : '—'} sub="live OI PCR (CE/PE)" />
+                      <CockpitMetric label="Max pain" value={maxPain !== null ? fmtNum(maxPain, 0) : '—'}
+                        sub={mpDev !== null ? `${mpDev >= 0 ? '+' : ''}${fmtNum(mpDev, 2)}% vs spot` : 'deviation —'} />
+                      <CockpitMetric label="Exp. move (1D)" value={exp1d !== null ? `±${fmtNum(exp1d, 0)}` : '—'}
+                        sub={sigma !== null ? `life ±${fmtNum(sigma, 0)} · ${fmtNum(low, 0)}–${fmtNum(high, 0)}` : (straddle !== null ? `straddle ${fmtNum(straddle, 0)}` : '—')} />
+                      <CockpitMetric label="OI walls" value={`CE ${maxCe !== null ? fmtNum(maxCe, 0) : '—'} / PE ${maxPe !== null ? fmtNum(maxPe, 0) : '—'}`}
+                        sub="max OI strikes" />
+                      <CockpitMetric label="GEX" value={gexRegime || '—'}
+                        badge={gexRegime ? <span className={`rounded px-1 text-[9px] ring-1 ring-inset ${gexTone(gexRegime)}`}>{gexRegime}</span> : undefined}
+                        sub={`flip ${gexFlip !== null ? fmtNum(gexFlip, 0) : '—'} · ${gexTotal !== null ? fmtCompact(gexTotal) : '—'}`} />
+                      <CockpitMetric label="Futures basis" value={basis !== null ? `${basis >= 0 ? '+' : ''}${fmtNum(basis, 1)}` : '—'}
+                        sub={future !== null ? `fut ${fmtNum(future, 2)}` : 'future —'} />
+                      <CockpitMetric label="IV skew" value={skew !== null ? `${skew >= 0 ? '+' : ''}${fmtNum(skew, 2)} pp` : '—'}
+                        sub={ivCe !== null || ivPe !== null ? `CE ${fmtNum(ivCe, 1)}% · PE ${fmtNum(ivPe, 1)}%` : 'CE/PE IV —'} />
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          )}
       </Card>
 
       <Card title="Top movers">
