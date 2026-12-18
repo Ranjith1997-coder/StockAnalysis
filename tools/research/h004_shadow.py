@@ -13,7 +13,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from lib.fno.charges import load_charges
 from tools.eod_warehouse.store import load_dataset
 from tools.research.sh2_structure import (
     HORIZON,
@@ -52,7 +51,6 @@ def select_forward_dates(signal_dates, all_dates, existing_dates, after: str,
 
 def run(options: pd.DataFrame, indices: pd.DataFrame, out_path: Path,
         after: str = "2026-11-18") -> dict:
-    ch = load_charges()
     out_path = Path(out_path)
     if out_path.exists():
         ledger = pd.read_parquet(out_path)
@@ -83,7 +81,7 @@ def run(options: pd.DataFrame, indices: pd.DataFrame, out_path: Path,
     closed_now = 0
     for idx_row in ledger.index[ledger["status"] == "OPEN"]:
         trade = ledger.loc[idx_row].to_dict()
-        res = close_entry(options, trade, dates, ch)
+        res = close_entry(options, trade, dates, None)
         if res is not None:
             ledger.loc[idx_row, ["status", "exit_date", "exit_debit", "costs", "pnl", "r"]] = [
                 "CLOSED", res["exit_date"], res["exit_debit"], res["costs"], res["pnl"], res["r"],

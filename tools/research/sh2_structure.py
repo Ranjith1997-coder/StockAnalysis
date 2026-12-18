@@ -141,7 +141,7 @@ def select_entry(options: pd.DataFrame, entry_date: str) -> dict | None:
     }
 
 
-def close_entry(options: pd.DataFrame, trade: dict, dates: list[str], ch) -> dict | None:
+def close_entry(options: pd.DataFrame, trade: dict, dates: list[str], ch=None) -> dict | None:
     """Exit after HORIZON sessions at settlement prices; P&L after slippage and costs."""
     entry_date = trade["entry_date"]
     expiry = trade["expiry"]
@@ -149,6 +149,8 @@ def close_entry(options: pd.DataFrame, trade: dict, dates: list[str], ch) -> dic
     if i + HORIZON >= len(dates):
         return None
     exit_date = dates[i + HORIZON]
+    if ch is None:
+        ch = load_charges(on_date=exit_date)
     exit_day = options[(options["date"] == exit_date) & (options["symbol"] == SYMBOL)
                        & (options["expiry"] == expiry)]
     if exit_day.empty:
@@ -204,19 +206,18 @@ def run(options: pd.DataFrame, indices: pd.DataFrame) -> tuple[pd.DataFrame, dic
     p["year"] = p["date"].str[:4]
     p["signal"] = (p["vrp_z"] > 0) & (p["ret20"] >= 0)
     dates = sorted(options.loc[options["symbol"] == SYMBOL, "date"].unique())
-    ch = load_charges()
 
     sh2_rows, base_rows = [], []
     last = -HORIZON
     for idx, row in enumerate(p.itertuples(index=False)):
         if row.signal and idx - last >= HORIZON:
-            tr = simulate_trade(options, row.date, dates, ch)
+            tr = simulate_trade(options, row.date, dates, None)
             if tr is not None:
                 tr["signal"] = "SH2"
                 sh2_rows.append(tr)
                 last = idx
     for idx in range(0, len(p), HORIZON):
-        tr = simulate_trade(options, p.iloc[idx]["date"], dates, ch)
+        tr = simulate_trade(options, p.iloc[idx]["date"], dates, None)
         if tr is not None:
             tr["signal"] = "ALL"
             base_rows.append(tr)

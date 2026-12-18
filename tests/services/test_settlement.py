@@ -80,9 +80,9 @@ def test_settles_at_official_close_with_exercise_stt(monkeypatch):
     assert closed.settlement_source == "OFFICIAL_CLOSE"
     assert closed.settlement_value == 23800.0
     # only the ITM long (23900 PE, intrinsic 100) pays 0.125% exercise STT
-    assert closed.settlement_charges == pytest.approx(100.0 * 75 * 0.00125)
+    assert closed.settlement_charges == pytest.approx(100.0 * 75 * 0.0015)
     # debit to close = (200 - 100) * 75; entry credit 1500; minus STT
-    assert closed.pnl == pytest.approx(1500.0 - 100.0 * 75 - 100.0 * 75 * 0.00125)
+    assert closed.pnl == pytest.approx(1500.0 - 100.0 * 75 - 100.0 * 75 * 0.0015)
 
 
 def test_waits_for_close_before_fallback_then_uses_last_tick(monkeypatch):

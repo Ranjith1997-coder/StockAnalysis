@@ -1,15 +1,49 @@
-# Statutory and broker charges for index options.
-# Source of truth for services/paper_trading/models.py. Update with an
-# effective date when the exchange or the regulator changes a rate; never edit
-# historical numbers in place (add a new file/version when rates change).
-effective_from: "2024-10-01"
-
-brokerage_per_order: 20.0          # Rs per executed order (flat)
-stt_sell_pct: 0.001                # 0.1 % of premium, sell side
-stt_exercise_pct: 0.00125          # 0.125 % of intrinsic value on exercise (ITM longs)
-exchange_charges_pct:
-  NSE: 0.0003503                   # 0.03503 % of premium
-  BSE: 0.000325                    # 0.0325 % of premium (SENSEX/BANKEX)
-stamp_duty_buy_pct: 0.00003        # 0.003 % of premium, buy side
-sebi_fee_per_crore: 10.0           # Rs 10 per crore of turnover
-gst_pct: 0.18                      # 18 % on brokerage + exchange + SEBI fee
+# Statutory charges for index options, effective-dated. Verified sources:
+# STT options sell: 0.05% (Finance Act 2016) -> 0.0625% (2023-04-01, NSE/FATAX/56235)
+#   -> 0.10% (2024-10-01, Finance (No.2) Act 2024) -> 0.15% (2026-04-01, Finance Act 2026, NSE/FATAX/73524)
+# Exercise STT (ITM long, intrinsic): 0.125% -> 0.15% (2026-04-01). NSE/BSE exchange charges include IPFT.
+# BSE options 0.0325% -> 0.0355% from 2027-01-01 (BSE filing 17-Dec-2026).
+brokerage_per_order: 20.0
+stamp_duty_buy_pct: 0.00003
+gst_pct: 0.18
+schedules:
+  - effective_from: "2019-01-01"
+    stt_sell_pct: 0.0005
+    stt_exercise_pct: 0.00125
+    exchange_charges_pct: {NSE: 0.000505, BSE: 0.000505}
+    sebi_fee_per_crore: 10.0
+  - effective_from: "2021-05-01"
+    stt_sell_pct: 0.0005
+    stt_exercise_pct: 0.00125
+    exchange_charges_pct: {NSE: 0.000535, BSE: 0.000505}
+    sebi_fee_per_crore: 10.0
+  - effective_from: "2023-04-01"
+    stt_sell_pct: 0.000625
+    stt_exercise_pct: 0.00125
+    exchange_charges_pct: {NSE: 0.000505, BSE: 0.000505}
+    sebi_fee_per_crore: 10.0
+  - effective_from: "2024-04-01"
+    stt_sell_pct: 0.000625
+    stt_exercise_pct: 0.00125
+    exchange_charges_pct: {NSE: 0.0005, BSE: 0.000505}
+    sebi_fee_per_crore: 10.0
+  - effective_from: "2024-10-01"
+    stt_sell_pct: 0.001
+    stt_exercise_pct: 0.00125
+    exchange_charges_pct: {NSE: 0.0003553, BSE: 0.000325}
+    sebi_fee_per_crore: 10.0
+  - effective_from: "2026-03-01"
+    stt_sell_pct: 0.001
+    stt_exercise_pct: 0.00125
+    exchange_charges_pct: {NSE: 0.0003553, BSE: 0.000325}
+    sebi_fee_per_crore: 10.0
+  - effective_from: "2026-04-01"
+    stt_sell_pct: 0.0015
+    stt_exercise_pct: 0.0015
+    exchange_charges_pct: {NSE: 0.0003553, BSE: 0.000325}
+    sebi_fee_per_crore: 10.0
+  - effective_from: "2027-01-01"
+    stt_sell_pct: 0.0015
+    stt_exercise_pct: 0.0015
+    exchange_charges_pct: {NSE: 0.0003553, BSE: 0.000355}
+    sebi_fee_per_crore: 10.0
