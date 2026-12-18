@@ -91,6 +91,24 @@ function computeBounds(sectors: Json[]) {
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 
+type RangePreset = '1M' | '3M' | '6M' | 'YTD' | '1Y' | 'All' | 'Custom'
+
+function resolveRangeFrom(periodDates: string[], toDate: string, timeframe: 'daily' | 'weekly', preset: RangePreset): string {
+  if (!periodDates.length) return ''
+  if (!toDate) return periodDates[periodDates.length - 1]
+  const eligible = periodDates.filter((d) => d <= toDate)
+  if (!eligible.length) return periodDates[0]
+  if (preset === 'Custom' || preset === 'All') return periodDates[0]
+  if (preset === 'YTD') {
+    const yearStart = `${toDate.slice(0, 4)}-01-01`
+    return eligible.find((d) => d >= yearStart) || eligible[0]
+  }
+  const countsDaily: Record<string, number> = { '1M': 21, '3M': 63, '6M': 126, '1Y': 252 }
+  const countsWeekly: Record<string, number> = { '1M': 4, '3M': 13, '6M': 26, '1Y': 52 }
+  const count = (timeframe === 'weekly' ? countsWeekly : countsDaily)[preset] ?? 126
+  return eligible[Math.max(0, eligible.length - 1 - count)]
+}
+
 export default function SectorRotationView({ onAuthFail, initialDate }: { onAuthFail: () => void; initialDate?: string | null }) {
   const [data, setData] = useState<Json | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -98,7 +116,13 @@ export default function SectorRotationView({ onAuthFail, initialDate }: { onAuth
   const [benchmark, setBenchmark] = useState('NIFTY')
   const [timeframe, setTimeframe] = useState<'daily' | 'weekly'>('daily')
   const [tail, setTail] = useState(6)
+  const [lookback, setLookback] = useState(20)
   const [date, setDate] = useState(initialDate || '')
+  const [rangePreset, setRangePreset] = useState<RangePreset>(initialDate ? 'All' : '6M')
+  const [fromInput, setFromInput] = useState('')
+  const [rangeTo, setRangeTo] = useState('')
+  const [playing, setPlaying] = useState(false)
+  const [speed, setSpeed] = useState<0.5 | 1 | 2>(1)
   const [hidden, setHidden] = useState<Set<string>>(new Set())
   const [sectorQuery, setSectorQuery] = useState('')
   const [refreshKey, setRefreshKey] = useState(0)
@@ -110,7 +134,13 @@ export default function SectorRotationView({ onAuthFail, initialDate }: { onAuth
   const chartRef = useRef<any>(null)
   const zoomRef = useRef({ start: 0, end: 100 })
 
-  useEffect(() => { if (initialDate) setDate(initialDate) }, [initialDate])
+  useEffect(() => {
+    if (initialDate) {
+      setDate(initialDate)
+      setRangePreset('All')
+      setPlaying(false)
+    }
+  }, [initialDate])
   useEffect(() => {
     const timer = window.setInterval(() => setRefreshKey((k) => k + 1), 5 * 60 * 1000)
     const onFocus = () => setRefreshKey((k) => k + 1)
@@ -121,11 +151,41 @@ export default function SectorRotationView({ onAuthFail, initialDate }: { onAuth
     }
   }, [])
 
+  const periodDates = useMemo(() => {
+    const pd = (data?.period_dates as string[] | undefined) ?? []
+    if (pd.length) return pd
+    const ad = (data?.available_dates as string[] | undefined) ?? []
+    return [...ad].reverse()
+  }, [data])
+  const latestDate = periodDates.length ? periodDates[periodDates.length - 1] : String(data?.as_of ?? '')
+  const effectiveRangeTo = rangeTo || latestDate
+  const resolvedPresetFrom = useMemo(
+    () => resolveRangeFrom(periodDates, effectiveRangeTo, timeframe, rangePreset),
+    [periodDates, effectiveRangeTo, timeframe, rangePreset],
+  )
+  const effectiveFrom = rangePreset === 'Custom' ? (fromInput || resolvedPresetFrom) : resolvedPresetFrom
+  const rangeDates = useMemo(
+    () => periodDates.filter((d) => d >= effectiveFrom && d <= effectiveRangeTo),
+    [periodDates, effectiveFrom, effectiveRangeTo],
+  )
+  const selectedAsOf = (date && rangeDates.includes(date))
+    ? date
+    : (rangeDates[rangeDates.length - 1] || effectiveRangeTo)
+  const selectedIdx = Math.max(0, rangeDates.indexOf(selectedAsOf))
+  const hasRange = Boolean(effectiveFrom && selectedAsOf && effectiveFrom !== selectedAsOf)
+  const rangeDatesRef = useRef<string[]>([])
+  rangeDatesRef.current = rangeDates
+  const selectedAsOfRef = useRef('')
+  selectedAsOfRef.current = selectedAsOf
+
   useEffect(() => {
     const ctrl = new AbortController()
     setLoading(true)
-    const params = new URLSearchParams({ benchmark, timeframe, tail: String(tail) })
-    if (date) params.set('date', date)
+    const params = new URLSearchParams({
+      benchmark, timeframe, tail: String(tail), lookback: String(lookback),
+    })
+    if (selectedAsOf) params.set('date', selectedAsOf)
+    if (effectiveFrom) params.set('from', effectiveFrom)
     api<Json>(`/api/v1/sector-rotation/rrg?${params.toString()}`, { signal: ctrl.signal })
       .then((d) => { setData(d); setError(null) })
       .catch((err) => {
@@ -135,7 +195,24 @@ export default function SectorRotationView({ onAuthFail, initialDate }: { onAuth
       })
       .finally(() => { if (!ctrl.signal.aborted) setLoading(false) })
     return () => ctrl.abort()
-  }, [benchmark, timeframe, tail, date, refreshKey, onAuthFail])
+  }, [benchmark, timeframe, tail, lookback, selectedAsOf, effectiveFrom, refreshKey, onAuthFail])
+
+  useEffect(() => { setPlaying(false) }, [benchmark, timeframe, rangePreset, rangeTo, fromInput])
+
+  useEffect(() => {
+    if (!playing) return
+    const ms = speed === 0.5 ? 1500 : speed === 1 ? 750 : 350
+    const timer = window.setInterval(() => {
+      const list = rangeDatesRef.current
+      const cur = selectedAsOfRef.current
+      if (list.length === 0) { setPlaying(false); return }
+      const i = list.indexOf(cur)
+      if (i < 0) { setDate(list[0]); return }
+      if (i >= list.length - 1) { setPlaying(false); return }
+      setDate(list[i + 1])
+    }, ms)
+    return () => window.clearInterval(timer)
+  }, [playing, speed])
 
   const resetZoom = useCallback(() => {
     zoomRef.current = { start: 0, end: 100 }
@@ -143,7 +220,7 @@ export default function SectorRotationView({ onAuthFail, initialDate }: { onAuth
   }, [])
 
   const dataKey = `${data?.as_of ?? ''}:${timeframe}:${benchmark}`
-  useEffect(() => { resetZoom() }, [benchmark, timeframe, tail, date, refreshKey, quadrantFilter, dataKey, resetZoom])
+  useEffect(() => { resetZoom() }, [benchmark, timeframe, tail, lookback, selectedAsOf, effectiveFrom, refreshKey, quadrantFilter, dataKey, resetZoom])
 
   const onDataZoom = useCallback((event: any) => {
     const batch = event?.batch?.[0] ?? event
@@ -323,6 +400,7 @@ export default function SectorRotationView({ onAuthFail, initialDate }: { onAuth
             `Trend ${fmtNum(value[0], 2)} · Momentum ${fmtNum(value[1], 2)}`,
             d.quadrant ? `Quadrant: ${d.quadrant}` : '',
             `1D ${fmtPctOrDash(r.d1)} · 1W ${fmtPctOrDash(r.w1)} · 1M ${fmtPctOrDash(r.m1)}`,
+            r.since_from != null ? `Range ${fmtPctOrDash(r.since_from)} (${fmtPctOrDash(r.relative_since_from)} vs bench)` : '',
           ].filter(Boolean).join('<br/>')
         },
       },
@@ -332,11 +410,33 @@ export default function SectorRotationView({ onAuthFail, initialDate }: { onAuth
   }, [visibleSectors, bounds, activeFocus, smartLabels])
 
   const benchmarks = (data?.benchmarks as Json[] | undefined) ?? []
-  const availableDates = (data?.available_dates as string[] | undefined) ?? []
   const bits = (data?.summary as Json | undefined) ?? {}
   const dateRange = (data?.date_range as Json | undefined) ?? {}
-  const selectedDate = date || String(data?.as_of ?? '')
   const allVisible = allSectors.length > 0 && hidden.size === 0
+
+  function stepPrev() {
+    setPlaying(false)
+    const i = rangeDates.indexOf(selectedAsOf)
+    if (i > 0) setDate(rangeDates[i - 1])
+  }
+
+  function stepNext() {
+    setPlaying(false)
+    const i = rangeDates.indexOf(selectedAsOf)
+    if (i >= 0 && i < rangeDates.length - 1) setDate(rangeDates[i + 1])
+  }
+
+  function togglePlay() {
+    if (playing) { setPlaying(false); return }
+    if (rangeDates.length === 0) return
+    if (selectedIdx >= rangeDates.length - 1) setDate(rangeDates[0])
+    setPlaying(true)
+  }
+
+  function goLatest() {
+    setPlaying(false)
+    setDate(effectiveRangeTo)
+  }
 
   function toggleSector(sym: string) {
     setHidden((prev) => {
@@ -408,7 +508,9 @@ export default function SectorRotationView({ onAuthFail, initialDate }: { onAuth
                 <span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500">Timeframe</span>
                 <div className="inline-flex w-full rounded border border-slate-700 p-0.5">
                   {(['daily', 'weekly'] as const).map((tf) => (
-                    <button key={tf} onClick={() => setTimeframe(tf)}
+                    <button key={tf} onClick={() => {
+                      setTimeframe(tf); setDate(''); setRangeTo(''); setFromInput(''); setRangePreset('6M'); setPlaying(false)
+                    }}
                       className={`flex-1 rounded px-2 py-1 capitalize ${timeframe === tf ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-slate-200'}`}>{tf}</button>
                   ))}
                 </div>
@@ -419,11 +521,61 @@ export default function SectorRotationView({ onAuthFail, initialDate }: { onAuth
                   className="w-full accent-sky-400" />
               </div>
               <label className="block">
-                <span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500">Date</span>
-                <select value={selectedDate} onChange={(e) => setDate(e.target.value)}
+                <span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500">Lookback (RS normalization)</span>
+                <select value={lookback} onChange={(e) => setLookback(Number(e.target.value))}
                   className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-200">
-                  {availableDates.map((d) => <option key={d} value={d}>{d}</option>)}
-                  {selectedDate && !availableDates.includes(selectedDate) && <option value={selectedDate}>{selectedDate}</option>}
+                  {[10, 20, 40, 60].map((v) => <option key={v} value={v}>{v} periods</option>)}
+                </select>
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500">Range</span>
+                <select value={rangePreset} onChange={(e) => {
+                  const p = e.target.value as RangePreset
+                  setRangePreset(p)
+                  setPlaying(false)
+                  if (p !== 'Custom') setFromInput('')
+                }} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-200">
+                  <option value="1M">1 Month</option>
+                  <option value="3M">3 Months</option>
+                  <option value="6M">6 Months</option>
+                  <option value="YTD">YTD</option>
+                  <option value="1Y">1 Year</option>
+                  <option value="All">All</option>
+                  <option value="Custom">Custom</option>
+                </select>
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block">
+                  <span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500">From</span>
+                  <input type="date" value={effectiveFrom} min={periodDates[0] || undefined} max={effectiveRangeTo || undefined}
+                    onChange={(e) => {
+                      const v = e.target.value
+                      setRangePreset('Custom')
+                      setFromInput(v)
+                      setPlaying(false)
+                      if (v && effectiveRangeTo && v > effectiveRangeTo) setRangeTo('')
+                    }}
+                    className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200" />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500">To</span>
+                  <input type="date" value={effectiveRangeTo} min={periodDates[0] || undefined} max={latestDate || undefined}
+                    onChange={(e) => {
+                      const v = e.target.value
+                      setPlaying(false)
+                      setRangeTo(v === latestDate ? '' : v)
+                      if (v && effectiveFrom && v < effectiveFrom) { setRangePreset('6M'); setFromInput('') }
+                      if (v && date && date > v) setDate(v)
+                    }}
+                    className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200" />
+                </label>
+              </div>
+              <label className="block">
+                <span className="mb-1 block text-[10px] uppercase tracking-wider text-slate-500">As of</span>
+                <select value={selectedAsOf} onChange={(e) => { setPlaying(false); setDate(e.target.value) }}
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-200">
+                  {[...rangeDates].reverse().map((d) => <option key={d} value={d}>{d}</option>)}
+                  {selectedAsOf && !rangeDates.includes(selectedAsOf) && <option value={selectedAsOf}>{selectedAsOf}</option>}
                 </select>
               </label>
             </div>
@@ -515,7 +667,46 @@ export default function SectorRotationView({ onAuthFail, initialDate }: { onAuth
                 )}
               </div>
             </div>
-            <div className="mb-1 text-[10px] text-slate-500">Scroll to zoom · Drag to pan · Double-click chart to reset</div>
+            <div className="mb-2 flex flex-wrap justify-between gap-1 text-[10px] text-slate-500">
+              <span>Scroll to zoom · Drag to pan · Double-click chart to reset</span>
+              {hasRange && (
+                <span>
+                  Interval: {effectiveFrom} → {selectedAsOf}
+                  {data?.benchmark && (data.benchmark as Json).since_from != null ? ` · ${String((data.benchmark as Json).name)} ${fmtPctOrDash((data.benchmark as Json).since_from)}` : ''}
+                </span>
+              )}
+            </div>
+            {rangeDates.length > 0 && (
+              <div className="mb-3 rounded border border-slate-800 bg-slate-950/40 px-2.5 py-2">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <button onClick={stepPrev} disabled={selectedIdx <= 0} title="Previous period"
+                    className="rounded border border-slate-700 px-2 py-0.5 text-slate-200 hover:bg-slate-800 disabled:opacity-35">◀</button>
+                  <button onClick={togglePlay} title={playing ? 'Pause playback' : 'Play through dates'}
+                    className="rounded border border-sky-500/40 px-2 py-0.5 text-sky-300 hover:bg-sky-500/10">
+                    {playing ? '⏸ Pause' : '▶ Play'}
+                  </button>
+                  <button onClick={stepNext} disabled={selectedIdx >= rangeDates.length - 1} title="Next period"
+                    className="rounded border border-slate-700 px-2 py-0.5 text-slate-200 hover:bg-slate-800 disabled:opacity-35">▶</button>
+                  <select value={speed} onChange={(e) => setSpeed(Number(e.target.value) as 0.5 | 1 | 2)}
+                    title="Playback speed"
+                    className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[11px] text-slate-300">
+                    <option value={0.5}>0.5×</option><option value={1}>1×</option><option value={2}>2×</option>
+                  </select>
+                  <span className="font-mono text-slate-300">
+                    {timeframe === 'daily' ? 'Day' : 'Week'} {selectedIdx + 1} / {rangeDates.length} · {selectedAsOf}
+                  </span>
+                  <button onClick={goLatest} className="rounded border border-slate-700 px-2 py-0.5 text-slate-400 hover:bg-slate-800">Latest</button>
+                </div>
+                <input type="range" min={0} max={Math.max(0, rangeDates.length - 1)} value={selectedIdx}
+                  disabled={rangeDates.length < 2}
+                  onChange={(e) => { setPlaying(false); setDate(rangeDates[Number(e.target.value)]) }}
+                  className="mt-1.5 w-full accent-sky-400" />
+                <div className="flex justify-between text-[10px] text-slate-500">
+                  <span>{rangeDates[0]}</span>
+                  <span>{rangeDates[rangeDates.length - 1]}</span>
+                </div>
+              </div>
+            )}
             {visibleSectors.length === 0
               ? <div className="flex h-[420px] items-center justify-center text-sm text-slate-500">{loading ? 'Loading…' : 'No sectors match the current filters.'}</div>
               : <Chart option={chartOption} height={600} onReady={onChartReady} onDoubleClick={resetZoom} />}
@@ -528,7 +719,9 @@ export default function SectorRotationView({ onAuthFail, initialDate }: { onAuth
                   <thead className="text-left text-[10px] uppercase tracking-wider text-slate-500">
                     <tr>
                       <th className="py-1">Sector</th><th className="text-right">1D</th><th className="text-right">1W</th>
-                      <th className="text-right">1M</th><th className="text-right">Trend</th><th className="text-right">Momentum</th><th className="text-right">Quadrant</th>
+                      <th className="text-right">1M</th>
+                      {hasRange && <><th className="text-right">Range</th><th className="text-right">vs NIFTY</th></>}
+                      <th className="text-right">Trend</th><th className="text-right">Momentum</th><th className="text-right">Quadrant</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -536,6 +729,8 @@ export default function SectorRotationView({ onAuthFail, initialDate }: { onAuth
                       const cur = (s.current as Json | undefined) ?? {}
                       const r = (s.returns as Json | undefined) ?? {}
                       const focused = activeFocus === String(s.symbol)
+                      const since = r.since_from ?? s.since_from
+                      const rel = r.relative_since_from ?? s.relative_since_from
                       return (
                         <tr key={String(s.symbol)} onClick={() => focusSector(String(s.symbol))}
                           className={`cursor-pointer border-t border-slate-800/60 ${focused ? 'bg-sky-500/10' : 'hover:bg-slate-800/30'}`}>
@@ -546,6 +741,12 @@ export default function SectorRotationView({ onAuthFail, initialDate }: { onAuth
                           <td className={`text-right font-mono ${Number(r.d1) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{fmtPctOrDash(r.d1)}</td>
                           <td className={`text-right font-mono ${Number(r.w1) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{fmtPctOrDash(r.w1)}</td>
                           <td className={`text-right font-mono ${Number(r.m1) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{fmtPctOrDash(r.m1)}</td>
+                          {hasRange && (
+                            <>
+                              <td className={`text-right font-mono ${Number(since) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{fmtPctOrDash(since)}</td>
+                              <td className={`text-right font-mono ${Number(rel) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{fmtPctOrDash(rel)}</td>
+                            </>
+                          )}
                           <td className="text-right font-mono text-slate-200">{fmtNum(cur.x, 2)}</td>
                           <td className="text-right font-mono text-slate-200">{fmtNum(cur.y, 2)}</td>
                           <td className="text-right"><Pill className={quadrantTone(String(cur.quadrant || ''))}>{String(cur.quadrant || '—')}</Pill></td>

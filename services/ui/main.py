@@ -664,6 +664,7 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
 
     @app.get("/api/v1/sector-rotation/rrg")
     async def sector_rotation_rrg_route(request: Request, date: str | None = None,
+                                        from_date: str | None = Query(None, alias="from"),
                                         benchmark: str = "NIFTY", timeframe: str = "daily",
                                         tail: int = Query(6, ge=1, le=12),
                                         lookback: int = Query(20, ge=5, le=120),
@@ -672,7 +673,7 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
         try:
             return await run_in_threadpool(
                 get_sector_rotation_rrg, _settings(request), date_str=date,
-                benchmark=benchmark, timeframe=timeframe, tail=tail,
+                from_date=from_date, benchmark=benchmark, timeframe=timeframe, tail=tail,
                 lookback=lookback, momentum_window=momentum_window,
             )
         except ValueError as exc:

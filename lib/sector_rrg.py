@@ -33,8 +33,8 @@ _WAREHOUSE_CACHE: dict[str, tuple[tuple, pd.DataFrame]] = {}
 _RESULT_CACHE: dict[tuple, tuple[float, dict]] = {}
 _CACHE_LOCK = threading.Lock()
 _DATA_CACHE_TTL = 300.0
-_RESULT_CACHE_TTL = 60.0
-_RESULT_CACHE_MAX = 48
+_RESULT_CACHE_TTL = 300.0
+_RESULT_CACHE_MAX = 256
 
 
 def _warehouse_root(root: str | Path | None = None) -> Path:
@@ -111,6 +111,17 @@ def _period_index(close: pd.DataFrame, timeframe: str) -> pd.DataFrame:
     return close
 
 
+def _period_dates_all(dates: list[str], timeframe: str) -> list[str]:
+    if timeframe != "weekly":
+        return sorted(str(d) for d in dates)
+    if not dates:
+        return []
+    idx = pd.to_datetime(sorted(str(d) for d in dates))
+    series = pd.Series(idx, index=idx)
+    last = series.groupby(pd.Grouper(freq="W-FRI")).max().dropna()
+    return last.dt.strftime("%Y-%m-%d").tolist()
+
+
 def _pct_return(series: pd.Series, periods: int) -> float | None:
     if len(series) <= periods:
         return None
@@ -121,7 +132,22 @@ def _pct_return(series: pd.Series, periods: int) -> float | None:
     return round((last / prev - 1.0) * 100.0, 2)
 
 
+def _interval_return(series: pd.Series, from_iso: str | None, as_of: str) -> float | None:
+    if not from_iso:
+        return None
+    upto_end = series[series.index <= as_of]
+    upto_start = series[series.index <= from_iso]
+    if upto_end.empty or upto_start.empty:
+        return None
+    start = float(upto_start.iloc[-1])
+    end = float(upto_end.iloc[-1])
+    if start == 0 or pd.isna(start) or pd.isna(end):
+        return None
+    return round((end / start - 1.0) * 100.0, 2)
+
+
 def compute_rrg(root: str | Path | None = None, *, date_str: str | None = None,
+                from_date: str | None = None,
                 benchmark: str = DEFAULT_BENCHMARK, timeframe: str = "daily",
                 tail: int = 6, lookback: int = 20, momentum_window: int = 5) -> dict:
     """Compute the RRG snapshot for a date (defaults to the latest available)."""
@@ -138,11 +164,12 @@ def compute_rrg(root: str | Path | None = None, *, date_str: str | None = None,
             "schema_version": 1, "as_of": None, "generated_at": pd.Timestamp.now().isoformat(timespec="seconds"),
             "source": "NSE ind_close_all (eod_warehouse)", "benchmark": None,
             "benchmarks": [], "timeframe": timeframe, "tail": tail, "lookback": lookback,
-            "available_dates": [], "date_range": None, "summary": {}, "sectors": [],
+            "available_dates": [], "period_dates": [], "range": None,
+            "date_range": None, "summary": {}, "sectors": [],
             "insufficient": [{"symbol": "", "name": "", "reason": "no sector index data"}],
         }
     dates = sorted(df["date"].unique().tolist())
-    available_dates = list(reversed(dates[-60:]))
+    available_dates = list(reversed(dates))
     as_of = dates[-1]
     if date_str:
         eligible = [d for d in dates if d <= str(date_str)]
@@ -151,10 +178,18 @@ def compute_rrg(root: str | Path | None = None, *, date_str: str | None = None,
                 "schema_version": 1, "as_of": None, "generated_at": pd.Timestamp.now().isoformat(timespec="seconds"),
                 "source": "NSE ind_close_all (eod_warehouse)", "benchmark": None,
                 "benchmarks": [], "timeframe": timeframe, "tail": tail, "lookback": lookback,
-                "available_dates": available_dates, "date_range": None, "summary": {}, "sectors": [],
+                "available_dates": available_dates, "period_dates": [], "range": None,
+                "date_range": None, "summary": {}, "sectors": [],
                 "insufficient": [{"symbol": "", "name": "", "reason": "no data for requested date or earlier"}],
             }
         as_of = eligible[-1]
+    from_resolved = None
+    if from_date:
+        if str(from_date) > as_of:
+            raise ValueError(f"from date {from_date} is after as-of date {as_of}")
+        eligible_from = [d for d in dates if d <= str(from_date)]
+        from_resolved = eligible_from[-1] if eligible_from else dates[0]
+    period_dates_all = _period_dates_all(dates, timeframe)
     data = df[df["date"] <= as_of].copy()
     bench_rows = data[data["category"] == "benchmark"][["symbol", "name"]].drop_duplicates("symbol").sort_values("name")
     benchmarks = [{"symbol": str(r.symbol), "name": str(r.name)} for r in bench_rows.itertuples()]
@@ -163,7 +198,7 @@ def compute_rrg(root: str | Path | None = None, *, date_str: str | None = None,
         benchmark = DEFAULT_BENCHMARK if DEFAULT_BENCHMARK in bench_symbols else (benchmarks[0]["symbol"] if benchmarks else "")
 
     sig = _signature(_warehouse_root(root) / "sector_indices")
-    cache_key = (str(_warehouse_root(root)), as_of, benchmark, timeframe, tail, lookback, momentum_window, sig)
+    cache_key = (str(_warehouse_root(root)), as_of, from_resolved, benchmark, timeframe, tail, lookback, momentum_window, sig)
     now = time.time()
     with _CACHE_LOCK:
         cached = _RESULT_CACHE.get(cache_key)
@@ -178,13 +213,17 @@ def compute_rrg(root: str | Path | None = None, *, date_str: str | None = None,
         return {"schema_version": 1, "as_of": as_of, "generated_at": pd.Timestamp.now().isoformat(timespec="seconds"),
                 "source": "NSE ind_close_all (eod_warehouse)", "benchmark": None,
                 "benchmarks": benchmarks, "timeframe": timeframe, "tail": tail, "lookback": lookback,
-                "available_dates": available_dates, "date_range": None, "summary": {}, "sectors": [],
-                "insufficient": []}
+                "available_dates": available_dates, "period_dates": [], "range": None,
+                "date_range": None, "summary": {}, "sectors": [], "insufficient": []}
 
     sector_meta = (data[data["category"] == "sector"][["symbol", "name", "index_name"]]
                    .drop_duplicates("symbol").set_index("symbol").to_dict("index"))
     close_period = _period_index(daily_close, timeframe)
+    period_dates_current = [str(d) for d in close_period.index]
     bench_period = close_period[benchmark]
+    bench_daily_series = daily_close[benchmark]
+    bench_since_from = _interval_return(bench_daily_series, from_resolved, as_of)
+    range_dates = [d for d in period_dates_all if from_resolved and from_resolved <= d <= as_of] if from_resolved else []
     sector_symbols = sorted(s for s in close_period.columns if s != benchmark and s in sector_meta)
     color_map = {sym: SECTOR_COLORS[i % len(SECTOR_COLORS)] for i, sym in enumerate(sector_symbols)}
 
@@ -220,11 +259,18 @@ def compute_rrg(root: str | Path | None = None, *, date_str: str | None = None,
             latest_change = round(float(last_rows.iloc[0]["change_pct"]), 2)
         elif len(daily_sym) >= 2:
             latest_change = round((float(daily_sym.iloc[-1]) / float(daily_sym.iloc[-2]) - 1) * 100, 2)
+        since_from = _interval_return(daily_sym, from_resolved, as_of)
+        relative_since_from = (
+            round(since_from - bench_since_from, 2)
+            if since_from is not None and bench_since_from is not None else None
+        )
         ret = {
             "d1": _pct_return(daily_sym, 1) if latest_change is None else latest_change,
             "w1": _pct_return(daily_sym, 5),
             "m1": _pct_return(daily_sym, 21),
             "m3": _pct_return(daily_sym, 63),
+            "since_from": since_from,
+            "relative_since_from": relative_since_from,
         }
         sectors.append({
             "symbol": sym,
@@ -236,6 +282,8 @@ def compute_rrg(root: str | Path | None = None, *, date_str: str | None = None,
             "returns": ret,
             "change_pct": latest_change,
             "close": current["close"],
+            "since_from": since_from,
+            "relative_since_from": relative_since_from,
         })
 
     sectors.sort(key=lambda s: (-s["current"]["y"], s["name"]))
@@ -254,21 +302,25 @@ def compute_rrg(root: str | Path | None = None, *, date_str: str | None = None,
         bench_chg = round((float(daily_close[benchmark].iloc[-1]) / float(daily_close[benchmark].iloc[-2]) - 1) * 100, 2)
     leaders = sorted(sectors, key=lambda s: s["current"]["x"], reverse=True)
     laggards = sorted(sectors, key=lambda s: s["current"]["x"])
-    period_dates = list(close_period.index)
-    range_start = str(period_dates[-tail]) if len(period_dates) >= tail else (str(period_dates[0]) if period_dates else as_of)
+    range_start = period_dates_current[-tail] if len(period_dates_current) >= tail else (period_dates_current[0] if period_dates_current else as_of)
     result = {
         "schema_version": 1,
         "as_of": as_of,
         "generated_at": pd.Timestamp.now().isoformat(timespec="seconds"),
         "source": "NSE ind_close_all (eod_warehouse)",
         "benchmark": {"symbol": benchmark, "name": next((b["name"] for b in benchmarks if b["symbol"] == benchmark), benchmark),
-                      "close": round(bench_close, 2), "change_pct": bench_chg},
+                      "close": round(bench_close, 2), "change_pct": bench_chg,
+                      "since_from": bench_since_from},
         "benchmarks": benchmarks,
         "timeframe": timeframe,
         "tail": tail,
         "lookback": lookback,
         "momentum_window": momentum_window,
         "available_dates": available_dates,
+        "period_dates": period_dates_all,
+        "range": ({"from": range_dates[0] if range_dates else from_resolved, "to": as_of,
+                   "periods": len(range_dates), "requested_from": from_resolved}
+                  if from_resolved else None),
         "date_range": {"start": range_start, "end": as_of},
         "summary": {
             **counts,

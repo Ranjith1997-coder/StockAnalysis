@@ -1110,13 +1110,15 @@ def get_alerts_session(settings: Settings, date_str: str | None = None) -> dict:
 
 
 def get_sector_rotation_rrg(settings: Settings, date_str: str | None = None,
+                            from_date: str | None = None,
                             benchmark: str = "NIFTY", timeframe: str = "daily",
                             tail: int = 6, lookback: int = 20,
                             momentum_window: int = 5) -> dict:
     day = _validate_day(date_str) if date_str else None
+    from_day = _validate_day(from_date) if from_date else None
     root = Path(settings.data_dir) / "eod_warehouse"
     return sector_rrg.compute_rrg(
-        root, date_str=day, benchmark=benchmark, timeframe=timeframe,
+        root, date_str=day, from_date=from_day, benchmark=benchmark, timeframe=timeframe,
         tail=tail, lookback=lookback, momentum_window=momentum_window,
     )
 

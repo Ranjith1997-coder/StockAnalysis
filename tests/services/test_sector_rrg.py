@@ -61,6 +61,41 @@ def test_rrg_daily_quadrants_tails_and_insufficient(tmp_path):
     assert result["date_range"]["end"] == "2026-12-16"
 
 
+def test_rrg_period_dates_interval_returns_and_from_validation(tmp_path):
+    reset_caches()
+    _write_sector_parquet(tmp_path, _rows())
+    result = compute_rrg(tmp_path, date_str="2026-12-16", from_date="2026-12-08",
+                         timeframe="daily", tail=3, lookback=5, momentum_window=2)
+    dates = pd.bdate_range("2026-12-01", periods=12).strftime("%Y-%m-%d").tolist()
+    assert result["period_dates"] == dates
+    assert result["available_dates"] == list(reversed(dates))
+    assert result["range"]["from"] == "2026-12-08"
+    assert result["range"]["to"] == "2026-12-16" and result["range"]["periods"] == 7
+    sectors = {s["symbol"]: s for s in result["sectors"]}
+    assert sectors["AUTO"]["returns"]["since_from"] == 47.5
+    assert sectors["AUTO"]["returns"]["relative_since_from"] == 46.9
+    assert sectors["AUTO"]["since_from"] == 47.5
+    assert result["benchmark"]["since_from"] == 0.6
+    # non-trading from-date snaps to previous trading day
+    sunday = compute_rrg(tmp_path, date_str="2026-12-16", from_date="2026-12-13",
+                         timeframe="daily", tail=3, lookback=5, momentum_window=2)
+    assert sunday["range"]["requested_from"] == "2026-12-11"
+    # period_dates always exposes full history even for a historical as-of date (seeker range)
+    earlier = compute_rrg(tmp_path, date_str="2026-12-09", timeframe="daily",
+                          tail=3, lookback=5, momentum_window=2)
+    assert earlier["as_of"] == "2026-12-09"
+    assert earlier["period_dates"] == dates
+    assert earlier["date_range"]["end"] == "2026-12-09"
+    assert len(earlier["sectors"]) == 2
+    # from after as-of is rejected
+    try:
+        compute_rrg(tmp_path, date_str="2026-12-16", from_date="2026-12-20",
+                    timeframe="daily", tail=3, lookback=5, momentum_window=2)
+        assert False, "expected ValueError"
+    except ValueError:
+        pass
+
+
 def test_rrg_weekly_resample_date_filter_and_caching(tmp_path):
     reset_caches()
     _write_sector_parquet(tmp_path, _rows())
@@ -113,5 +148,14 @@ def test_sector_rotation_api(tmp_path):
     assert any(s["symbol"] == "AUTO" for s in body["sectors"])
     assert client.get("/api/v1/sector-rotation/rrg?timeframe=monthly").status_code == 422
     assert client.get("/api/v1/sector-rotation/rrg?date=bad").status_code == 422
+    assert client.get("/api/v1/sector-rotation/rrg?from=bad").status_code == 422
+    assert client.get("/api/v1/sector-rotation/rrg?date=2026-12-16&from=2026-12-20").status_code == 422
+    with_from = client.get(
+        "/api/v1/sector-rotation/rrg?date=2026-12-16&from=2026-12-08&tail=3&lookback=5&momentum_window=2")
+    assert with_from.status_code == 200
+    wb = with_from.json()
+    assert wb["range"]["from"] == "2026-12-08" and wb["range"]["periods"] == 7
+    assert any(s["returns"]["since_from"] is not None for s in wb["sectors"])
+    assert len(wb["period_dates"]) == 12
     direct = get_sector_rotation_rrg(settings, timeframe="daily", tail=3, lookback=5, momentum_window=2)
     assert direct["as_of"] == "2026-12-16"
