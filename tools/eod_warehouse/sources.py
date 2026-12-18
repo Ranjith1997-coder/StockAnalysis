@@ -6,6 +6,8 @@ import time
 import zipfile
 from datetime import date
 
+UDIFF_FIRST_DATE = date(2024, 1, 1)
+
 from lib.logging_util import get_logger
 
 logger = get_logger("eod_warehouse.sources")
@@ -19,14 +21,17 @@ HEADERS = {
 
 
 def fo_bhavcopy_urls(day: date) -> list[str]:
-    """UDIFF first (observed 2024-01 onward), then the legacy zip path."""
+    """UDIFF from 2024-01; correct legacy archive filename before that.
+
+    Legacy path/filename (verified 2019/2021/2023): .../DERIVATIVES/YYYY/MMM/foDDMMMYYYYbhav.csv.zip
+    (the earlier DDMMMYYYY_fo.zip pattern was wrong and returned 404).
+    """
     nd = day.strftime("%Y%m%d")
     mon = day.strftime("%b").upper()
-    legacy = f"{day.strftime('%d')}{mon}{day.year}"
-    return [
-        f"{BASE}/content/fo/BhavCopy_NSE_FO_0_0_0_{nd}_F_0000.csv.zip",
-        f"{BASE}/content/historical/DERIVATIVES/{day.year}/{mon}/{legacy}_fo.zip",
-    ]
+    legacy = f"{BASE}/content/historical/DERIVATIVES/{day.year}/{mon}/fo{day.strftime('%d')}{mon}{day.year}bhav.csv.zip"
+    if day < UDIFF_FIRST_DATE:
+        return [legacy]
+    return [f"{BASE}/content/fo/BhavCopy_NSE_FO_0_0_0_{nd}_F_0000.csv.zip", legacy]
 
 
 def ind_close_url(day: date) -> str:

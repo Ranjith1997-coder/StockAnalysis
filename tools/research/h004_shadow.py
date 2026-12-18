@@ -117,9 +117,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default=str(DEFAULT_OUT))
     parser.add_argument("--after", default="2026-11-18",
-                        help="only signal dates strictly after this count as forward evidence")
+                        help="only signal dates strictly after this count count as forward evidence")
+    parser.add_argument("--start", default="2024-01-01")
+    parser.add_argument("--end", default=None)
     args = parser.parse_args(argv)
-    summary = run(load_dataset("options"), load_dataset("indices"), Path(args.out), args.after)
+    summary = run(load_dataset("options", start=args.start, end=args.end),
+                  load_dataset("indices", start=args.start, end=args.end), Path(args.out), args.after)
     print(f"[h004-shadow] {summary}")
     return 0
 

@@ -109,3 +109,16 @@ def test_qlike_compare_structure():
     assert res["n"] == n
     assert "qlike" in res["forecast_har_log_h21"]
     assert res["forecast_har_log_h21"]["dm_vs_ma21"]["n"] == n
+
+
+def test_diebold_mariano_uses_horizon_hac_lag_and_hln():
+    from tools.research.vol_forecast import diebold_mariano
+
+    rng = np.random.default_rng(9)
+    a = np.abs(rng.normal(0.1, 0.05, 200))
+    b = a * 1.1 + rng.normal(0, 0.005, 200)
+    out = diebold_mariano(a, b, horizon=21)
+    assert out["lag"] == 20
+    assert 0 < out["hln_factor"] < 1
+    out1 = diebold_mariano(a, b, horizon=1)
+    assert out1["lag"] == 0 and out1["hln_factor"] == 1.0

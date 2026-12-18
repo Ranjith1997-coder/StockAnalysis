@@ -10,8 +10,8 @@ Ex-post seller edge = CM30 IV − realised vol over the next 21 sessions (vol pt
 
 | Symbol | n | QLIKE HAR | QLIKE RW | QLIKE MA21 | DM vs RW p | DM vs MA21 p |
 |---|---|---|---|---|---|---|
-| NIFTY | 460 | 0.3419 | 595.6350 | 0.2900 | 0.158 | 0.396 |
-| BANKNIFTY | 460 | 0.4538 | 1807.8160 | 0.4504 | 0.013 | 0.969 |
+| NIFTY | 460 | 0.3419 | 595.6350 | 0.2900 | 0.167 | 0.598 |
+| BANKNIFTY | 460 | 0.4538 | 1807.8160 | 0.4504 | 0.009 | 0.980 |
 
 ## BANKNIFTY (n=460, Spearman IC VRP→ex-post = 0.03, p=5.8e-01)
 

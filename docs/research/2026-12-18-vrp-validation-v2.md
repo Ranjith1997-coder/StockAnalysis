@@ -11,8 +11,8 @@ Gates are pre-registered variants (trials: 2 forecasts + 8 gates).
 
 | Symbol | n | MA21 | RW | HAR-log | DM vs MA21 p | HAR-X | DM vs MA21 p |
 |---|---|---|---|---|---|---|---|
-| NIFTY | 460 | 0.3796 | 0.8179 | 0.2945 | 0.231 | 0.3227 | 0.395 |
-| BANKNIFTY | 460 | 0.3097 | 0.7974 | 0.2929 | 0.785 | 0.3038 | 0.935 |
+| NIFTY | 460 | 0.3796 | 0.8179 | 0.2945 | 0.452 | 0.3227 | 0.591 |
+| BANKNIFTY | 460 | 0.3097 | 0.7974 | 0.2929 | 0.867 | 0.3038 | 0.959 |
 
 ## BANKNIFTY (n=460, Spearman IC VRP→ex-post 0.04, p=4.4e-01)
 

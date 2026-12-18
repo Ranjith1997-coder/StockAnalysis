@@ -203,6 +203,15 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (late) — **Critique follow-up round 1**: legacy NSE bhavcopy URL fixed
+  (`foDDMMMYYYYbhav.csv.zip`; OPTION_TYP column) and validated on 2019/2021 files —
+  **2019–2023 backfill running** (~284/1260 legacy days at time of writing; warehouse
+  now 1015 days). Added date isolation to `load_dataset` and study CLIs after the
+  partial legacy data polluted a rerun (reports restored; panels pinned to 2024-01-01+).
+  Fixed Diebold–Mariano HAC lag (h−1=20) + Harvey–Leybourne–Newbold factor; H-002
+  DM p-values now 0.45/0.59 (was 0.23/0.40) — conclusions unchanged. Next: MFIV strip,
+  participant OI, BSE SENSEX, H-005/H-006 weekly horizon; sensitivity with 0.15% STT
+  pending circular verification.
 - 2026-12-18 (night) — **H-004 forward shadow ledger** (`tools/research/h004_shadow.py`):
   refactored `sh2_structure` into `select_entry`/`close_entry` (backtest parity verified:
   SH2 5 trades +₹3,134, ALL 7 −₹8,023); shadow computes signals from live-style HAR-X + IV

@@ -154,8 +154,10 @@ def build_iv_history(options: pd.DataFrame, symbols=("NIFTY", "BANKNIFTY"),
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default="data/eod_warehouse/derived/eod_iv_history.parquet")
+    parser.add_argument("--start", default="2024-01-01")
+    parser.add_argument("--end", default=None)
     args = parser.parse_args(argv)
-    options = load_dataset("options")
+    options = load_dataset("options", start=args.start, end=args.end)
     hist = build_iv_history(options)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

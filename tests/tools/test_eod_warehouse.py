@@ -42,6 +42,12 @@ def test_udiff_parser_filters_index_derivatives():
     assert fut["option_type"] == "FUT" and fut["symbol"] == "NIFTY"
 
 
+def test_legacy_option_typ_column_is_supported():
+    text = LEGACY.replace("OPTION_TY,", "OPTION_TYP,").replace(",CE,", ",CE,")
+    df = parse_fo_bhavcopy(text)
+    assert "CE" in set(df["option_type"]) and len(df) == 2
+
+
 def test_legacy_parser_normalises_dates_and_filters_stock_futures():
     df = parse_fo_bhavcopy(LEGACY)
     assert len(df) == 2                                   # FUTSTK dropped, FUTIDX kept

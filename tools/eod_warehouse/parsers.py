@@ -147,7 +147,9 @@ def _parse_legacy(text: str) -> pd.DataFrame:
     df = df[df["SYMBOL"].isin(INDEX_SYMBOLS)].copy()
     if "INSTRUMENT" in df.columns:
         df = df[~df["INSTRUMENT"].str.upper().str.startswith("FUTSTK")].copy()
-    opt = df.get("OPTION_TY", df.get("OPTION_TYPE", pd.Series("", index=df.index))).fillna("").str.upper()
+    opt_col = next((c for c in ("OPTION_TYP", "OPTION_TY", "OPTION_TYPE") if c in df.columns),
+                   None)
+    opt = (df[opt_col] if opt_col else pd.Series("", index=df.index)).fillna("").str.upper()
     is_opt = opt.isin(["CE", "PE"])
     instr = df.get("INSTRUMENT", pd.Series("", index=df.index)).fillna("").str.upper()
     is_fut = (~is_opt) & instr.str.startswith("FUTIDX")
@@ -174,7 +176,8 @@ def _parse_legacy(text: str) -> pd.DataFrame:
         "oi": _num(df.get("OPEN_INT", df.get("OPEN_INTEREST", pd.Series(float("nan"), index=df.index)))),
         "oi_change": _num(df.get("CHG_IN_OI", df.get("CHANGE_IN_OI", pd.Series(float("nan"), index=df.index)))),
         "volume": _num(df.get("CONTRACTS", df.get("NO_OF_CONTRACTS", pd.Series(float("nan"), index=df.index)))),
-        "turnover": pd.Series(float("nan"), index=df.index),
+        "turnover": _num(df["VAL_INLAKH"]) * 1e5 if "VAL_INLAKH" in df.columns
+                    else pd.Series(float("nan"), index=df.index),
         "trades": pd.Series(float("nan"), index=df.index),
         "lot_size": pd.Series(float("nan"), index=df.index),
     })

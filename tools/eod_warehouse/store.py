@@ -54,14 +54,22 @@ def has_day(dataset: str, date_str: str, root=None) -> bool:
     return day_path(dataset, date_str, root).exists()
 
 
-def load_dataset(dataset: str, root=None) -> pd.DataFrame:
+def load_dataset(dataset: str, root=None, start: str | None = None,
+                 end: str | None = None) -> pd.DataFrame:
     folder = _root(root) / dataset
     files = sorted(folder.glob("*.parquet")) if folder.exists() else []
     if not files:
         return pd.DataFrame()
+    if start or end:
+        files = [f for f in files
+                 if (not start or f.stem >= start[:10]) and (not end or f.stem <= end[:10])]
     frames = [pd.read_parquet(f) for f in files]
-    df = pd.concat(frames, ignore_index=True)
-    if "date" in df.columns:
+    df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    if "date" in df.columns and not df.empty:
+        if start:
+            df = df[df["date"] >= start[:10]]
+        if end:
+            df = df[df["date"] <= end[:10]]
         df = df.sort_values(["date"] + [c for c in ("symbol", "expiry", "strike", "option_type") if c in df.columns])
     return df.reset_index(drop=True)
 

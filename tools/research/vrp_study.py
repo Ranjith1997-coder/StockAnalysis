@@ -136,8 +136,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", default="docs/research/2026-12-18-vrp-validation.md")
     parser.add_argument("--parquet", default="data/eod_warehouse/derived/eod_vrp_study.parquet")
+    parser.add_argument("--start", default="2024-01-01")
+    parser.add_argument("--end", default=None)
     args = parser.parse_args(argv)
-    panel, evals = build_panel(load_dataset("options"), load_dataset("indices"))
+    panel, evals = build_panel(load_dataset("options", start=args.start, end=args.end),
+                                     load_dataset("indices", start=args.start, end=args.end))
     s = summarize(panel)
     write_report(panel, evals, s, Path(args.report))
     Path(args.parquet).parent.mkdir(parents=True, exist_ok=True)

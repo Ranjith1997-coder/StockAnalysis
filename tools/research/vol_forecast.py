@@ -66,21 +66,34 @@ def qlike(actual_var, forecast_var) -> np.ndarray:
     return a / f - np.log(a / f) - 1.0
 
 
-def diebold_mariano(loss_a, loss_b, lag: int = 5) -> dict:
-    """DM test on loss differential a - b (negative => model a has lower loss)."""
+def diebold_mariano(loss_a, loss_b, lag: int | None = None, horizon: int = 1) -> dict:
+    """DM test on loss differential a - b (negative => model a has lower loss).
+
+    Overlapping h-step targets make the loss differential MA(h-1): use a
+    Newey-West (Bartlett) variance with lag h-1 (or more) and the
+    Harvey-Leybourne-Newbold (1997) finite-sample correction.
+    """
     d = np.asarray(loss_a, dtype=float) - np.asarray(loss_b, dtype=float)
     d = d[np.isfinite(d)]
     n = len(d)
+    eff_lag = max(0, horizon - 1) if lag is None else max(int(lag), horizon - 1)
     if n < 20:
-        return {"n": n, "mean_diff": float("nan"), "dm": float("nan"), "p": float("nan")}
+        return {"n": n, "mean_diff": float("nan"), "dm": float("nan"), "p": float("nan"),
+                "lag": eff_lag}
     dbar = float(d.mean())
     dc = d - dbar
     var = float(dc @ dc) / n
-    for k in range(1, min(lag, n - 1) + 1):
-        var += 2.0 * (1.0 - k / (lag + 1)) * float(dc[k:] @ dc[:-k]) / n
-    dm = dbar / math.sqrt(max(var / n, 1e-18))
+    for k in range(1, min(eff_lag, n - 1) + 1):
+        var += 2.0 * (1.0 - k / (eff_lag + 1)) * float(dc[k:] @ dc[:-k]) / n
+    var = max(var, 1e-18)             # Bartlett can go slightly negative in small samples
+    dm = dbar / math.sqrt(var / n)
+    hln_factor = 1.0
+    if horizon > 1:
+        hln_factor = math.sqrt(max((n + 1 - 2 * horizon + horizon * (horizon - 1) / n) / n, 1e-12))
+        dm *= hln_factor
     p = 2.0 * (1.0 - norm.cdf(abs(dm)))
-    return {"n": n, "mean_diff": dbar, "dm": float(dm), "p": float(p)}
+    return {"n": n, "mean_diff": dbar, "dm": float(dm), "p": float(p),
+            "lag": eff_lag, "hln_factor": float(hln_factor)}
 
 
 def har_panel(indices: pd.DataFrame, symbol: str, horizon: int = 21,
@@ -103,8 +116,8 @@ def evaluate_har(panel: pd.DataFrame, horizon: int = 21) -> dict:
     lh = qlike(df[tcol], df[fcol])
     lrw = qlike(df[tcol], df["bench_rw"])
     lma = qlike(df[tcol], df["bench_ma21"])
-    dm_rw = diebold_mariano(lh, lrw)
-    dm_ma = diebold_mariano(lh, lma)
+    dm_rw = diebold_mariano(lh, lrw, horizon=horizon)
+    dm_ma = diebold_mariano(lh, lma, horizon=horizon)
     return {
         "n": int(len(df)),
         "qlike_har": float(lh.mean()),
@@ -202,7 +215,8 @@ def har_log_panel(indices: pd.DataFrame, symbol: str, horizon: int = 21,
     return out
 
 
-def qlike_compare(panel: pd.DataFrame, target_col: str, forecast_cols: list[str]) -> dict:
+def qlike_compare(panel: pd.DataFrame, target_col: str, forecast_cols: list[str],
+                  horizon: int = 21) -> dict:
     """QLIKE and DM tests of each forecast column against bench_ma21 / bench_rw."""
     df = panel[[target_col] + forecast_cols + ["bench_ma21", "bench_rw"]].dropna()
     if df.empty:
@@ -216,7 +230,7 @@ def qlike_compare(panel: pd.DataFrame, target_col: str, forecast_cols: list[str]
         lf = qlike(df[target_col], df[col])
         res[col] = {
             "qlike": float(lf.mean()),
-            "dm_vs_ma21": diebold_mariano(lf, l_ma),
-            "dm_vs_rw": diebold_mariano(lf, l_rw),
+            "dm_vs_ma21": diebold_mariano(lf, l_ma, horizon=horizon),
+            "dm_vs_rw": diebold_mariano(lf, l_rw, horizon=horizon),
         }
     return res
