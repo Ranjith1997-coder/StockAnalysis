@@ -203,6 +203,16 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (evening) — **DAT-5 EOD warehouse v1**: `tools/eod_warehouse`
+  (`parsers.py` UDIFF + legacy F&O bhavcopy and NSE ind_close incl. India VIX;
+  `sources.py` archive URLs/downloaders; `store.py` Parquet per day + manifest;
+  `backfill.py` idempotent weekday backfill CLI `python -m tools.eod_warehouse`).
+  Live smoke 2026-12-14..17: 24,104 index-option rows (NIFTY, BANKNIFTY,
+  FINNIFTY, MIDCPNIFTY, NIFTYNXT50) + 24 index rows (incl. INDIAVIX); full
+  backfill 2024-01-01..2026-12-17 started locally (`data/eod_warehouse/`).
+  UDIFF archive reachable from 2024-01; pre-2024 legacy paths 404 in this
+  environment (retry alternate source later). Next: BSE/SENSEX derivatives
+  bhavcopy and participant-wise OI sources (DAT-5b); then run on server/sync.
 - 2026-12-18 (during session) — Pre-deploy validation + Phase 1 start.
   **Replay 12-17 recorded signals with the recalibrated policy**: 3 entries
   (NIFTY +₹368, BANKNIFTY −₹361, SENSEX +₹37; live was 5 entries / −₹224) and

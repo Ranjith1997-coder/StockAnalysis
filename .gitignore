@@ -84,3 +84,4 @@ web/node_modules/
 configs/runtime/
 data/refdata/
 data/shadow/
+data/eod_warehouse/
