@@ -37,6 +37,18 @@ function todayIst(): string {
   return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
 }
 
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => typeof window !== 'undefined' ? window.matchMedia(query).matches : false)
+  useEffect(() => {
+    const mq = window.matchMedia(query)
+    const onChange = () => setMatches(mq.matches)
+    onChange()
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [query])
+  return matches
+}
+
 function dqTone(dq: string): string {
   if (dq === 'OK') return 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
   if (dq === 'DEGRADED') return 'bg-amber-500/15 text-amber-300 ring-amber-500/30'
@@ -1817,6 +1829,163 @@ function AlertItemCard({ a, onMarkRead, onNavigate, expanded, onToggle }: {
   )
 }
 
+function StockDetailPanel({ detail, symbol, kind, loading, onClose, onMarkRead, onNavigate, expandedIds, onToggle }: {
+  detail: Json | null; symbol: string; kind: string; loading: boolean
+  onClose: () => void
+  onMarkRead: (id: number) => void
+  onNavigate: (link: Json) => void
+  expandedIds: Record<number, boolean>
+  onToggle: (id: number) => void
+}) {
+  const [section, setSection] = useState<'alerts' | 'trades'>('alerts')
+  const series = useMemo(() => ((detail?.score_series as Json[] | undefined) ?? []), [detail])
+  const alerts = (detail?.alerts as Json[] | undefined) ?? []
+  const trades = (detail?.trades as Json[] | undefined) ?? []
+  const scores = useMemo(
+    () => series.map((p: Json) => Number(p.score)).filter((v: number) => Number.isFinite(v)),
+    [series],
+  )
+  const latestScore = scores.length > 0 ? scores[scores.length - 1] : null
+  const latestDelta = scores.length > 1 ? latestScore! - scores[scores.length - 2] : null
+  const scoreOption = useMemo(() => ({
+    backgroundColor: 'transparent', tooltip: { trigger: 'axis' },
+    grid: { left: 42, right: 12, top: 20, bottom: 26 },
+    xAxis: { type: 'category', data: series.map((p: Json) => String(p.ts).slice(11, 16)), axisLabel: { color: '#94a3b8', fontSize: 10 } },
+    yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10 }, splitLine: { lineStyle: { color: '#1e293b' } } },
+    series: [{ name: 'Score', type: 'line', smooth: true, showSymbol: false, data: series.map((p: Json) => p.score), lineStyle: { color: '#38bdf8' }, areaStyle: { color: 'rgba(56,189,248,0.10)' } }],
+  }), [series])
+  const headerSymbol = String(detail?.symbol || symbol || '')
+  const closeButton = (
+    <button onClick={onClose} aria-label="Close stock details" title="Close"
+      className="rounded border border-slate-700 p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-500">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4" aria-hidden="true">
+        <path d="M5 5l10 10M15 5L5 15" strokeLinecap="round" />
+      </svg>
+    </button>
+  )
+
+  if (loading) {
+    return (
+      <div>
+        <div className="mb-3 flex items-start justify-between gap-2">
+          <div>
+            <div className="text-base font-semibold text-slate-100">{headerSymbol}</div>
+            <div className="text-[11px] text-slate-500">Loading details…</div>
+          </div>
+          {closeButton}
+        </div>
+        <div className="animate-pulse space-y-2">
+          <div className="grid grid-cols-3 gap-2">
+            <div className="h-12 rounded bg-slate-800/60" />
+            <div className="h-12 rounded bg-slate-800/60" />
+            <div className="h-12 rounded bg-slate-800/60" />
+          </div>
+          <div className="h-40 rounded bg-slate-800/60" />
+          <div className="h-16 rounded bg-slate-800/60" />
+          <div className="h-16 rounded bg-slate-800/60" />
+        </div>
+      </div>
+    )
+  }
+
+  if (!detail) {
+    return (
+      <div>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Stock detail</span>
+          {closeButton}
+        </div>
+        <div className="text-sm text-slate-500">Could not load details for {headerSymbol || 'this stock'}.</div>
+      </div>
+    )
+  }
+
+  return (
+    <div>
+      <div className="mb-3 flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-base font-semibold text-slate-100">
+            <span className="truncate">{headerSymbol}</span>
+            {alerts.some((a: Json) => !a.read) && <span className="h-2 w-2 shrink-0 rounded-full bg-sky-400" title="Unread alerts" />}
+          </div>
+          <div className="text-[11px] text-slate-500">{String(detail.date || '')} · {kind}</div>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button onClick={() => onNavigate({ page: 'market', symbol: headerSymbol })}
+            className="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800">Market</button>
+          {closeButton}
+        </div>
+      </div>
+
+      <div className="mb-3 grid grid-cols-3 gap-2 text-xs">
+        <div className="rounded border border-slate-800 bg-slate-950/50 p-2">
+          <div className="text-[10px] uppercase tracking-wide text-slate-500">Latest score</div>
+          <div className="mt-0.5 font-mono text-sm text-slate-100">
+            {fmtNum(latestScore, 1)}
+            {latestDelta !== null && (
+              <span className={latestDelta >= 0 ? ' ml-1 text-emerald-400' : ' ml-1 text-rose-400'}>
+                {latestDelta >= 0 ? '▲' : '▼'} {fmtNum(Math.abs(latestDelta), 1)}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="rounded border border-slate-800 bg-slate-950/50 p-2">
+          <div className="text-[10px] uppercase tracking-wide text-slate-500">Alerts</div>
+          <div className="mt-0.5 font-mono text-sm text-slate-100">{Number(detail.count ?? alerts.length)}</div>
+        </div>
+        <div className="rounded border border-slate-800 bg-slate-950/50 p-2">
+          <div className="text-[10px] uppercase tracking-wide text-slate-500">Trades</div>
+          <div className="mt-0.5 font-mono text-sm text-slate-100">{trades.length}</div>
+        </div>
+      </div>
+
+      <div className="mb-3">
+        {series.length > 0
+          ? <EChart option={scoreOption} height={170} />
+          : <div className="text-xs text-slate-500">No analysis score series captured for this stock/date.</div>}
+      </div>
+
+      <div className="mb-2 flex gap-1 border-b border-slate-800 text-xs">
+        <button onClick={() => setSection('alerts')}
+          className={`px-2 py-1 ${section === 'alerts' ? 'border-b-2 border-sky-500 text-sky-300' : 'text-slate-400 hover:text-slate-200'}`}>
+          Alerts ({Number(detail.count ?? alerts.length)})
+        </button>
+        <button onClick={() => setSection('trades')}
+          className={`px-2 py-1 ${section === 'trades' ? 'border-b-2 border-sky-500 text-sky-300' : 'text-slate-400 hover:text-slate-200'}`}>
+          Paper trades ({trades.length})
+        </button>
+      </div>
+
+      {section === 'alerts' ? (
+        <div className="space-y-2">
+          {alerts.length === 0 ? <div className="text-xs text-slate-500">No alerts for this symbol.</div> : alerts.map((a: Json) => (
+            <AlertItemCard key={Number(a.id)} a={a} onMarkRead={onMarkRead} onNavigate={onNavigate}
+              expanded={Boolean(expandedIds[Number(a.id)])} onToggle={() => onToggle(Number(a.id))} />
+          ))}
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          {trades.length === 0 ? <div className="text-xs text-slate-500">No paper trades for this symbol.</div> : (
+            <table className="w-full text-xs">
+              <thead className="text-left text-slate-500"><tr><th className="py-1">Exit</th><th>Strategy</th><th>P&amp;L</th><th>Reason</th></tr></thead>
+              <tbody>
+                {trades.slice(0, 20).map((t: Json, i: number) => (
+                  <tr key={i} className="border-t border-slate-800/60">
+                    <td className="py-1 text-slate-400">{fmtIst(t.exit_iso ?? t.entry_iso).slice(-8)}</td>
+                    <td>{String(t.strategy)}</td>
+                    <td className={(t.pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(t.pnl, 2)}</td>
+                    <td>{String(t.exit_reason ?? '—')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
   session: Session
   snapshot: Json | null
@@ -1835,6 +2004,10 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
   const [activity, setActivity] = useState<Json | null>(null)
   const [sessionEvents, setSessionEvents] = useState<Json[]>([])
   const [stockDetail, setStockDetail] = useState<Json | null>(null)
+  const [selectedSymbol, setSelectedSymbol] = useState('')
+  const [stockLoading, setStockLoading] = useState(false)
+  const openReqRef = useRef(0)
+  const isDesktop = useMediaQuery('(min-width: 1280px)')
   const [error, setError] = useState<string | null>(null)
   const [info, setInfo] = useState<string | null>(null)
   const [prefs, setPrefs] = useState<Json | null>(null)
@@ -1883,15 +2056,34 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
     }
   }, [onAuthFail])
 
+  const closeStock = useCallback(() => {
+    openReqRef.current += 1
+    setStockDetail(null)
+    setSelectedSymbol('')
+    setStockLoading(false)
+  }, [])
+
   useEffect(() => { void load(); void loadSession() }, [load, loadSession])
   useEffect(() => { void loadPrefs() }, [loadPrefs])
-  useEffect(() => { setStockDetail(null) }, [date, kind])
+  useEffect(() => { closeStock() }, [date, kind, view, isPrimary, closeStock])
   const latestId = snapshot?.overview?.alert_summary?.latest?.id
   useEffect(() => { if (latestId !== undefined) void load() }, [latestId, load])
   useEffect(() => {
     const t = window.setInterval(() => { void load() }, 15000)
     return () => window.clearInterval(t)
   }, [load])
+  const drawerOpen = !isDesktop && Boolean(selectedSymbol) && isPrimary && view === 'stocks'
+  useEffect(() => {
+    if (!drawerOpen) return
+    const previous = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') closeStock() }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.body.style.overflow = previous
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [drawerOpen, closeStock])
 
   function chooseKind(next: string) {
     setKind(next)
@@ -1932,12 +2124,21 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
   }
 
   async function openStock(sym: string) {
+    const req = ++openReqRef.current
+    setSelectedSymbol(sym)
+    setStockDetail(null)
+    setStockLoading(true)
     try {
       const d = await api<Json>(`/api/v1/alerts/stock/${encodeURIComponent(sym)}?date=${encodeURIComponent(date)}${kind ? `&kind=${encodeURIComponent(kind)}` : ''}`)
+      if (req !== openReqRef.current) return
       setStockDetail(d)
     } catch (err) {
+      if (req !== openReqRef.current) return
       if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setSelectedSymbol('')
       setError(err instanceof Error ? err.message : 'stock load failed')
+    } finally {
+      if (req === openReqRef.current) setStockLoading(false)
     }
   }
 
@@ -1950,17 +2151,6 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
       return true
     })
   }, [groups, symbol, q])
-
-  const scoreOption = useMemo(() => {
-    const series = (stockDetail?.score_series as Json[] | undefined) ?? []
-    return {
-      backgroundColor: 'transparent', tooltip: { trigger: 'axis' },
-      grid: { left: 45, right: 15, top: 24, bottom: 28 },
-      xAxis: { type: 'category', data: series.map((p: Json) => String(p.ts).slice(11, 16)), axisLabel: { color: '#94a3b8', fontSize: 10 } },
-      yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10 }, splitLine: { lineStyle: { color: '#1e293b' } } },
-      series: [{ name: 'Score', type: 'line', smooth: true, showSymbol: false, data: series.map((p: Json) => p.score), lineStyle: { color: '#38bdf8' }, areaStyle: { color: 'rgba(56,189,248,0.10)' } }],
-    }
-  }, [stockDetail])
 
   const maxActivity = useMemo(() => {
     let m = 0
@@ -2048,90 +2238,87 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
       </Card>
 
       {isPrimary && view === 'stocks' && (
-        <Card title={`Stocks alerted · ${kind} · ${date} (${filteredGroups.length})`}>
-          {filteredGroups.length === 0 ? <div className="text-sm text-slate-500">No {kind} alerts for this date.</div> : (
-            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {filteredGroups.map((g: Json) => {
-                const series = (g.score_series as Json[] | undefined) ?? []
-                const scores = series.map((p: Json) => Number(p.score)).filter((v: number) => Number.isFinite(v))
-                const delta = g.score_delta
-                return (
-                  <button key={String(g.symbol)} onClick={() => void openStock(String(g.symbol))}
-                    className="rounded border border-slate-800 bg-slate-950/50 p-3 text-left hover:border-slate-600">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-2 text-base font-semibold text-slate-100">
-                        {String(g.symbol)}
-                        {Number(g.unread) > 0 && <span className="h-2 w-2 rounded-full bg-sky-400" />}
-                      </span>
-                      <span className="flex items-center gap-1 text-xs">
-                        <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">{String(g.count)} alerts</Pill>
-                        <Pill className={alertPriorityClass(String(g.highest_priority || 'LOW'))}>{String(g.highest_priority || '—')}</Pill>
-                      </span>
-                    </div>
-                    <div className="mt-1 flex items-center justify-between text-xs text-slate-400">
-                      <span>latest score <b className="text-slate-100">{fmtNum(g.latest_score, 1)}</b>
-                        {delta !== null && delta !== undefined && (
-                          <span className={Number(delta) >= 0 ? ' ml-1 text-emerald-400' : ' ml-1 text-rose-400'}>
-                            {Number(delta) >= 0 ? '▲' : '▼'} {fmtNum(Math.abs(Number(delta)), 1)}
+        <div className="grid gap-4 xl:grid-cols-12 xl:items-start">
+          <div className="xl:col-span-8">
+            <Card title={`Stocks alerted · ${kind} · ${date} (${filteredGroups.length})`}>
+              {filteredGroups.length === 0 ? <div className="text-sm text-slate-500">No {kind} alerts for this date.</div> : (
+                <div className="grid gap-3 md:grid-cols-2">
+                  {filteredGroups.map((g: Json) => {
+                    const series = (g.score_series as Json[] | undefined) ?? []
+                    const scores = series.map((p: Json) => Number(p.score)).filter((v: number) => Number.isFinite(v))
+                    const delta = g.score_delta
+                    const active = selectedSymbol === String(g.symbol)
+                    return (
+                      <button key={String(g.symbol)}
+                        onClick={() => { if (active) closeStock(); else void openStock(String(g.symbol)) }}
+                        aria-pressed={active}
+                        className={`rounded border p-3 text-left transition-colors ${active
+                          ? 'border-sky-500/60 bg-slate-900 ring-1 ring-sky-500/30'
+                          : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-2 text-base font-semibold text-slate-100">
+                            {String(g.symbol)}
+                            {Number(g.unread) > 0 && <span className="h-2 w-2 rounded-full bg-sky-400" />}
                           </span>
-                        )}
-                      </span>
-                      <span className="font-mono">{fmtTimeIst(g.last_ts).slice(0, 5)}</span>
-                    </div>
-                    <div className="mt-1"><Sparkline points={scores} /></div>
-                    <div className="mt-1 flex flex-wrap gap-1">
-                      {((g.setups as string[] | undefined) ?? []).map((sv) => (
-                        <span key={sv} className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300">{sv}</span>
-                      ))}
-                    </div>
-                    <div className="mt-1 truncate text-xs text-slate-400">{String(g.latest_title || '')}</div>
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </Card>
-      )}
-
-      {stockDetail && isPrimary && view === 'stocks' && (
-        <Card title={`${String(stockDetail.symbol)} · ${date} · ${kind}`} right={
-          <button onClick={() => setStockDetail(null)} className="rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800">Close</button>
-        }>
-          <div className="mb-3">
-            {((stockDetail.score_series as Json[] | undefined) ?? []).length > 0
-              ? <EChart option={scoreOption} height={220} />
-              : <div className="text-xs text-slate-500">No analysis score series captured for this stock/date.</div>}
+                          <span className="flex items-center gap-1 text-xs">
+                            <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">{String(g.count)} alerts</Pill>
+                            <Pill className={alertPriorityClass(String(g.highest_priority || 'LOW'))}>{String(g.highest_priority || '—')}</Pill>
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center justify-between text-xs text-slate-400">
+                          <span>latest score <b className="text-slate-100">{fmtNum(g.latest_score, 1)}</b>
+                            {delta !== null && delta !== undefined && (
+                              <span className={Number(delta) >= 0 ? ' ml-1 text-emerald-400' : ' ml-1 text-rose-400'}>
+                                {Number(delta) >= 0 ? '▲' : '▼'} {fmtNum(Math.abs(Number(delta)), 1)}
+                              </span>
+                            )}
+                          </span>
+                          <span className="font-mono">{fmtTimeIst(g.last_ts).slice(0, 5)}</span>
+                        </div>
+                        <div className="mt-1"><Sparkline points={scores} /></div>
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {((g.setups as string[] | undefined) ?? []).map((sv) => (
+                            <span key={sv} className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300">{sv}</span>
+                          ))}
+                        </div>
+                        <div className="mt-1 truncate text-xs text-slate-400">{String(g.latest_title || '')}</div>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </Card>
           </div>
-          <div className="grid gap-4 lg:grid-cols-2">
-            <div className="space-y-2">
-              <div className="text-xs uppercase tracking-wider text-slate-500">Alerts ({Number(stockDetail.count)})</div>
-              {((stockDetail.alerts as Json[] | undefined) ?? []).map((a: Json) => (
-                <AlertItemCard key={Number(a.id)} a={a} onMarkRead={markRead} onNavigate={onNavigate}
-                  expanded={Boolean(expandedIds[Number(a.id)])} onToggle={() => setExpandedIds((prev) => ({ ...prev, [Number(a.id)]: !prev[Number(a.id)] }))} />
-              ))}
-            </div>
-            <div>
-              <div className="mb-1 text-xs uppercase tracking-wider text-slate-500">Related paper trades</div>
-              {((stockDetail.trades as Json[] | undefined) ?? []).length === 0 ? (
-                <div className="text-xs text-slate-500">No paper trades for this symbol.</div>
+          <aside className="hidden xl:col-span-4 xl:block">
+            <div className="sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto rounded-lg border border-slate-800 bg-slate-900/60 p-4">
+              {!selectedSymbol ? (
+                <div>
+                  <div className="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-400">Stock detail</div>
+                  <div className="text-sm text-slate-500">Select a stock to see its score timeline, alerts and paper trades.</div>
+                </div>
               ) : (
-                <table className="w-full text-xs">
-                  <thead className="text-left text-slate-500"><tr><th className="py-1">Exit</th><th>Strategy</th><th>P&amp;L</th><th>Reason</th></tr></thead>
-                  <tbody>
-                    {(stockDetail.trades as Json[]).slice(0, 10).map((t: Json, i: number) => (
-                      <tr key={i} className="border-t border-slate-800/60">
-                        <td className="py-1 text-slate-400">{fmtIst(t.exit_iso ?? t.entry_iso).slice(-8)}</td>
-                        <td>{String(t.strategy)}</td>
-                        <td className={(t.pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(t.pnl, 2)}</td>
-                        <td>{String(t.exit_reason ?? '—')}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <StockDetailPanel key={selectedSymbol} detail={stockDetail} symbol={selectedSymbol} kind={kind}
+                  loading={stockLoading} onClose={closeStock} onMarkRead={markRead} onNavigate={onNavigate}
+                  expandedIds={expandedIds}
+                  onToggle={(id) => setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))} />
               )}
             </div>
+          </aside>
+        </div>
+      )}
+
+      {drawerOpen && (
+        <div className="fixed inset-0 z-40 xl:hidden" role="dialog" aria-modal="true" aria-label="Stock alert details">
+          <div className="absolute inset-0 bg-slate-950/75" onClick={closeStock} />
+          <div className="absolute inset-y-0 right-0 flex w-full max-w-md flex-col border-l border-slate-800 bg-slate-900 shadow-2xl">
+            <div className="flex-1 overflow-y-auto p-4">
+              <StockDetailPanel key={selectedSymbol} detail={stockDetail} symbol={selectedSymbol} kind={kind}
+                loading={stockLoading} onClose={closeStock} onMarkRead={markRead} onNavigate={onNavigate}
+                expandedIds={expandedIds}
+                onToggle={(id) => setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))} />
+            </div>
           </div>
-        </Card>
+        </div>
       )}
 
       {isPrimary && view === 'activity' && (
@@ -2957,8 +3144,16 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('overview')
   const [marketSymbol, setMarketSymbol] = useState('NIFTY')
   const [toast, setToast] = useState<Json | null>(null)
+  const [toastPaused, setToastPaused] = useState(false)
   const lastAlertRef = useRef<number | null>(null)
+  const dismissedToastRef = useRef<Set<number>>(new Set())
   const { snapshot, connected, error } = useSnapshot(Boolean(session))
+  const dismissToast = useCallback(() => {
+    setToast((current) => {
+      if (current) dismissedToastRef.current.add(Number(current.id))
+      return null
+    })
+  }, [])
 
   useEffect(() => {
     api<Session>('/api/v1/auth/session')
@@ -2998,11 +3193,25 @@ export default function App() {
     if (lastAlertRef.current === null) { lastAlertRef.current = latestAlertId; return }
     if (latestAlertId > lastAlertRef.current) {
       lastAlertRef.current = latestAlertId
-      setToast(latestAlert)
-      const timer = window.setTimeout(() => setToast(null), 6000)
-      return () => window.clearTimeout(timer)
+      if (!dismissedToastRef.current.has(latestAlertId)) {
+        setToastPaused(false)
+        setToast(latestAlert)
+      }
     }
   }, [latestAlertId, latestAlert])
+  useEffect(() => {
+    if (!toast || toastPaused) return
+    const priority = String(toast.priority || '')
+    const ttl = priority === 'CRITICAL' || priority === 'HIGH' ? 10000 : 6000
+    const timer = window.setTimeout(dismissToast, ttl)
+    return () => window.clearTimeout(timer)
+  }, [toast, toastPaused, dismissToast])
+  useEffect(() => {
+    if (!toast) return
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') dismissToast() }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [toast, dismissToast])
   const liveTone = useMemo(() => connected
     ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
     : 'bg-amber-500/15 text-amber-300 ring-amber-500/30', [connected])
@@ -3036,15 +3245,31 @@ export default function App() {
         {tab === 'logs' && <LogsPage onAuthFail={onAuthFail} />}
       </main>
       {toast && (
-        <button onClick={() => { setTab('alerts'); setToast(null) }}
-          className="fixed right-4 top-4 z-50 max-w-sm rounded-lg border border-slate-700 bg-slate-900 p-3 text-left shadow-2xl hover:bg-slate-800">
-          <div className="flex items-center gap-2 text-[11px]">
-            <Pill className={alertPriorityClass(String(toast.priority))}>{String(toast.priority)}</Pill>
-            <span className="text-slate-400">{String(toast.kind)}</span>
-            {toast.symbol && <span className="text-sky-300">{String(toast.symbol)}</span>}
+        <div
+          role={String(toast.priority) === 'CRITICAL' || String(toast.priority) === 'HIGH' ? 'alert' : 'status'}
+          onMouseEnter={() => setToastPaused(true)}
+          onMouseLeave={() => setToastPaused(false)}
+          onFocus={() => setToastPaused(true)}
+          onBlur={() => setToastPaused(false)}
+          className="fixed right-4 top-4 z-50 w-[calc(100vw-2rem)] max-w-sm rounded-lg border border-slate-700 bg-slate-900 p-3 text-left shadow-2xl">
+          <div className="flex items-start gap-2">
+            <button onClick={() => { setTab('alerts'); dismissToast() }}
+              className="min-w-0 flex-1 rounded text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-500">
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <Pill className={alertPriorityClass(String(toast.priority))}>{String(toast.priority)}</Pill>
+                <span className="text-slate-400">{String(toast.kind)}</span>
+                {toast.symbol && <span className="text-sky-300">{String(toast.symbol)}</span>}
+              </div>
+              <div className="mt-1 text-sm text-slate-100">{String(toast.title || '')}</div>
+            </button>
+            <button onClick={dismissToast} aria-label="Dismiss notification" title="Dismiss"
+              className="-mr-1 -mt-1 rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-500">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4" aria-hidden="true">
+                <path d="M5 5l10 10M15 5L5 15" strokeLinecap="round" />
+              </svg>
+            </button>
           </div>
-          <div className="mt-1 text-sm text-slate-100">{String(toast.title || '')}</div>
-        </button>
+        </div>
       )}
     </div>
   )
