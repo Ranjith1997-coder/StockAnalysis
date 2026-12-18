@@ -68,9 +68,80 @@ hypotheses:
     decision: "No paper. Rule frozen; forward EOD shadow ledger (tools/research/h004_shadow.py, data/shadow/h004_sh2.parquet) starts after the 2026-11-18 panel; runs daily in research-shadow.service. No signals through 2026-12-18 (VRP_t negative). Re-evaluate at >=30 forward trades."
 
 planned:
-  - id: H-005 (draft)
+  - id: H-005 (REJECTED 2026-12-18, rev1)
     title: "Surface/skew and event-variance features from EOD multi-expiry options"
     design: >-
       SVI/smile metrics (RR25, BF25, skew slope) from EOD chains; event calendar (RBI, Budget,
       FOMC, CPI) variance term-structure extraction; test as gates for H-002/H-003 signals and
       as standalone S-F/S-D hypotheses; pre-register before testing.
+
+# 2026-12-18 H-005 freeze (post-audit revision, counts as 1 additional trial)
+# - 2024 Design empty (46 usable days, 0 gates); NIFTY 2022 unavailable.
+# - Split: Design NIFTY 2025 (70 gates), Veto NIFTY 2026 (21), Blind SENSEX 2026 (16).
+# - Warmup 60 (z and 65th pct), vol edge >=1.0pt, SENSEX RR25 plain; NNLS ex-ev NOT wired (limitation).
+# - Wings: max loss <=1.2R per lot (R=10000); entry 12-17 DTE nearest expiry, exit <=7 DTE.
+H-005-trial:
+  id: H-005-rev1
+  date: "2026-12-18"
+  note: design shifted to NIFTY 2025; 2024 zero gates; blind NIFTY 2022 unavailable
+  trials_added: 1
+
+  H-005-rev1-result:
+    date: "2026-12-18"
+    status: killed
+    trades: 44
+    win_rate: 0.50
+    pnl_inr: -33908
+    by_slice: {NIFTY_2025: -8607, NIFTY_2026: -8366, SENSEX_2025: -2432, SENSEX_2026: -14503}
+    caveats: "no transaction costs, no NNLS ex-ev, one entry per expiry, 2024 empty, 2022 blind unavailable"
+
+# 2026-12-18 critique verdict adopted
+  H-005-rev1-verdict:
+    decision: REJECTED_NO_RERUN
+    rationale: "all four sub-slices negative gross and zero-cost; costs only worsen; NNLS ex-ev belongs inside H-007, not a condor rescue"
+    trials_consumed: 1
+  split_policy_2026_12_18:
+    design: "NIFTY 2025 + SENSEX 2025 (2024 warm-up only, excluded from scored tables)"
+    veto: "NIFTY 2026 + SENSEX 2026 (kill/block only; no edge proof)"
+    blind_true_oos: "forward shadow 2026-12-19+ (frozen hash, no edits)"
+    validation: "purged/embargoed block CV across design (>=5 sessions purge) + DSR + stationary bootstrap"
+    costs: "0.15% STT post-2026-04-01, brokerage, close-price + slippage"
+  stop_rule_2026_12_18: "if H-006 and H-007 both fail post-cost positive expectancy on Design or veto fail 2026, close EOD index-VRP track and prioritize intraday / S-A shadow"
+  - id: H-006 (draft, primed)
+    title: "SVI skew/wing richness standalone, defined-risk 1R"
+    status: draft
+    splits: use split_policy_2026_12_18
+    costs: point-in-time STT/brokerage/slippage from day 1
+  - id: H-007 (draft, primed)
+    title: "Pooled event crush (RBI MPC, FOMC, CPI, Union Budget) with NNLS ex-ev"
+    status: draft
+    splits: use split_policy_2026_12_18
+    veto: "post-cost 90pct stationary bootstrap CI lower bound > 0 and 2026 veto pass"
+  - id: H-008 (draft, ablation only)
+    title: "Participant-OI positioning gate ablation on surviving H-006/H-007"
+  H-006-status-2026-12-18:
+    status: candidate_forward_shadow_pending
+    file: tools/research/h006_skew.py
+    design_2025: {n: 27, pnl_inr: 11851, mean_inr: 439, boot90_ci: [777, 25105], pos_bootstrap_frac: 0.962}
+    veto_2026: {n: 61, pnl_inr: 3254, mean_inr: 53, boot90_ci: [-39697, 55661], pos_bootstrap_frac: 0.503}
+    notes: "all slices positive; design CI>0 at tiny n; veto net positive but CI crosses zero (no confirmation, no kill); costs point-in-time STT+brokerage+0.5pct slippage; needs purged block CV and forward shadow"
+  H-007-status-2026-12-18:
+    status: rejected_design_negative
+    file: tools/research/h007_event.py
+    design_2025: {n: 26, pnl_inr: -15831, mean_inr: -609, boot90_ci: [-28529, -3313], pos_bootstrap_frac: 0.017}
+    veto_2026: {n: 13, pnl_inr: 1485, mean_inr: 114, boot90_ci: [-9852, 12378], pos_bootstrap_frac: 0.607}
+    notes: "pooled RBI/FOMC/CPI/Budget; nearest expiry after event; 1R wings target 0.5R; SNLS ex-ev not wired (limitation); design significantly negative"
+    trials_added: 1
+  H-006-validation-2026-12-18:
+    status: rejected_not_admitted_to_shadow
+    file: tools/research/h006_validation.py
+    design_2025: {n: 27, meanR: 0.0439, stationary_boot90_ci: [-2477, 27618]}
+    veto_2026: {n: 61, meanR: 0.0053}
+    purged_block_cv: {folds: 5, mean_test_R: 0.0416, frac_positive: 0.6, embargo_sessions: 5}
+    dsr: 0.632
+    shadow_gate_pass: false
+    interpretation: "fails DSR>=0.80 and stationary CI lower bound>0; EOD index-VRP track closed to new backtest trials per stop rule; H-007 stays REJECTED; H-008 parked; shift primary weight to intraday / S-A shadow"
+    trials_ratified: 1
+  H-007-trial-ratification:
+    trials_added: 1
+    note: "0.5R wing target and expiry-after-event treated as feasibility guards, not extra trial penalties; no NNLS rescue re-run"
