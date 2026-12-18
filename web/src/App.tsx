@@ -2,6 +2,13 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { createChart, LineSeries } from 'lightweight-charts'
 import * as echarts from 'echarts'
 import { api, ApiError, epochToIso, fmtAge, fmtDateIst, fmtInr, fmtIst, fmtNum, fmtTimeIst, istDay, type Session } from './api'
+import {
+  compareAlertGroupsByImportance,
+  compareAlertsByImportance,
+  parseAlertContent,
+  type AlertFactor,
+  type AlertLevels,
+} from './alertParse'
 
 type Tab = 'overview' | 'positions' | 'market' | 'signals' | 'decisions' | 'alerts' | 'research' | 'daily' | 'risk' | 'ops' | 'weights' | 'config' | 'audit' | 'logs'
 type Json = Record<string, any>
@@ -1779,42 +1786,173 @@ function Sparkline({ points }: { points: number[] }) {
   )
 }
 
+function FactorSection({ stance, factors }: { stance: 'BULLISH' | 'BEARISH'; factors: AlertFactor[] }) {
+  const box = stance === 'BULLISH' ? 'border-emerald-500/20 bg-emerald-500/5' : 'border-rose-500/20 bg-rose-500/5'
+  const text = stance === 'BULLISH' ? 'text-emerald-300' : 'text-rose-300'
+  return (
+    <div className={`rounded border p-2 ${box}`}>
+      <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider">
+        <span className={text}>{stance}</span>
+        <span className="text-slate-500">{factors.length}</span>
+      </div>
+      <div className="space-y-1">
+        {factors.map((f, i) => (
+          <div key={`${f.label}-${i}`} className="border-t border-slate-800/60 pt-1 first:border-t-0 first:pt-0">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-medium text-slate-100">{f.label}</span>
+                  {f.badge && <span className="rounded bg-slate-700/40 px-1.5 py-0.5 text-[10px] text-slate-200">{f.badge}</span>}
+                </div>
+                {f.detail && <div className="mt-0.5 text-[11px] leading-snug text-slate-400">{f.detail}</div>}
+              </div>
+              {f.value && <span className="max-w-[55%] shrink-0 text-right font-mono text-[11px] text-slate-200">{f.value}</span>}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function NeutralTiles({ factors }: { factors: AlertFactor[] }) {
+  return (
+    <div className="mt-3">
+      <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Context / Neutral</div>
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+        {factors.map((f, i) => (
+          <div key={`${f.label}-${i}`} className="rounded border border-slate-800 bg-slate-950/40 p-2">
+            <div className="flex items-start justify-between gap-2">
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">{f.label}</span>
+              {f.badge && <span className="rounded bg-slate-700/40 px-1.5 py-0.5 text-[10px] text-slate-200">{f.badge}</span>}
+            </div>
+            <div className="mt-0.5 font-mono text-xs text-slate-100">{f.value}</div>
+            {f.detail && <div className="mt-0.5 text-[11px] leading-snug text-slate-400">{f.detail}</div>}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function LevelsRow({ levels }: { levels: AlertLevels }) {
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 rounded border border-slate-800 bg-slate-950/40 px-2 py-1.5 text-xs">
+      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">OI levels</span>
+      {levels.support && <span className="text-emerald-300">S {levels.support}</span>}
+      {levels.range && <span className="font-mono text-slate-300">Range {levels.range}</span>}
+      {levels.resistance && <span className="text-rose-300">R {levels.resistance}</span>}
+    </div>
+  )
+}
+
 function AlertItemCard({ a, onMarkRead, onNavigate, expanded, onToggle }: {
   a: Json; onMarkRead: (id: number) => void; onNavigate: (link: Json) => void
   expanded: boolean; onToggle: () => void
 }) {
+  const parsed = useMemo(() => parseAlertContent(a), [a])
   const bodyText = String(a.body_text || '')
   const long = bodyText.split('\n').length > 6 || bodyText.length > 420
+  const effectivePriority = parsed.priority || String(a.priority || 'MEDIUM')
+  const dir = parsed.direction || (a.direction ? String(a.direction).toUpperCase() : null)
+  const conviction = parsed.convictionPct
+  const chg = parsed.changePct
+  const compact = !expanded
+  const bullish = compact ? parsed.bullish.slice(0, 2) : parsed.bullish
+  const bearish = compact ? parsed.bearish.slice(0, 2) : parsed.bearish
+  const neutral = compact ? parsed.neutral.slice(0, 3) : parsed.neutral
+  const hiddenCount = (parsed.bullish.length - bullish.length) + (parsed.bearish.length - bearish.length) + (parsed.neutral.length - neutral.length)
+  const showToggle = parsed.isAnalysis ? true : (long || parsed.hasMore)
+  const directionTone = dir === 'BULLISH'
+    ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
+    : dir === 'BEARISH'
+      ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+      : 'bg-slate-600/20 text-slate-300 ring-slate-600/40'
+  const fallbackBody = parsed.cleanedLines.length > 0
+    ? parsed.cleanedLines.join('\n')
+    : (bodyText.trim() !== String(a.title || '').trim() ? bodyText : '')
   return (
-    <div className={`rounded border bg-slate-900/70 p-3 ${alertBorderClass(String(a.priority), Boolean(a.read))}`}>
+    <div className={`rounded border bg-slate-900/70 p-3 ${alertBorderClass(effectivePriority, Boolean(a.read))}`}>
       <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
-        <Pill className={alertPriorityClass(String(a.priority))}>{String(a.priority)}</Pill>
+        <Pill className={alertPriorityClass(effectivePriority)}>{effectivePriority}</Pill>
         <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">{String(a.kind)}</Pill>
-        {a.score !== null && a.score !== undefined && (
-          <Pill className="bg-indigo-500/15 text-indigo-200 ring-indigo-500/30">score {fmtNum(a.score, 1)}</Pill>
-        )}
-        {a.setup && <Pill className="bg-emerald-500/10 text-emerald-300 ring-emerald-500/25">{String(a.setup)}</Pill>}
-        {a.direction && <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">{String(a.direction)}</Pill>}
-        {a.telegram_forward && (a.telegram_sent
-          ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">Telegram sent</Pill>
-          : <Pill className="bg-rose-500/15 text-rose-300 ring-rose-500/30">Telegram failed</Pill>)}
-        <span className="font-mono text-slate-400">{fmtTimeIst(a.ts)}</span>
         {a.symbol && (
           <button onClick={() => onNavigate({ page: 'market', symbol: a.symbol })}
             className="rounded bg-sky-500/10 px-1.5 py-0.5 text-sky-300 ring-1 ring-inset ring-sky-500/30 hover:bg-sky-500/20">
             {String(a.symbol)}
           </button>
         )}
+        {parsed.price && (
+          <span className="font-mono text-slate-200">
+            {parsed.price}
+            {chg !== null && Number.isFinite(chg) && (
+              <span className={chg >= 0 ? ' ml-1 text-emerald-400' : ' ml-1 text-rose-400'}>
+                {chg >= 0 ? '▲' : '▼'} {chg >= 0 ? '+' : ''}{fmtNum(chg, 2)}%
+              </span>
+            )}
+          </span>
+        )}
+        {a.setup && <Pill className="bg-emerald-500/10 text-emerald-300 ring-emerald-500/25">{String(a.setup)}</Pill>}
+        {a.telegram_forward && (a.telegram_sent
+          ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">Telegram sent</Pill>
+          : <Pill className="bg-rose-500/15 text-rose-300 ring-rose-500/30">Telegram failed</Pill>)}
+        <span className="font-mono text-slate-400">{fmtTimeIst(a.ts)}</span>
         {Number(a.dup_count) > 1 && (
           <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">×{Number(a.dup_count)}</Pill>
         )}
         {!a.read && <span className="ml-auto h-2 w-2 rounded-full bg-sky-400" />}
       </div>
-      <div className={`text-sm font-semibold ${a.read ? 'text-slate-400' : 'text-slate-100'}`}>{String(a.title || '')}</div>
-      <div className={`mt-1 whitespace-pre-wrap text-xs text-slate-300 ${long && !expanded ? 'max-h-24 overflow-hidden' : ''}`}>{bodyText}</div>
-      <div className="mt-1 flex flex-wrap gap-2 text-xs">
-        {long && (
-          <button onClick={onToggle} className="text-[11px] text-sky-400 hover:underline">{expanded ? 'Show less' : 'Show more'}</button>
+
+      {parsed.isAnalysis ? (
+        <>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <span className="text-[11px] uppercase tracking-wide text-slate-500">Score</span>
+            <span className="font-mono text-lg font-semibold text-slate-100">{fmtNum(parsed.score, 1)}</span>
+            {dir && <Pill className={directionTone}>{dir}</Pill>}
+            {conviction !== null && <span className="text-xs text-slate-400">{fmtNum(conviction, 1)}% conviction</span>}
+            {parsed.alignment && <span className="text-[11px] text-slate-500">{parsed.alignment}</span>}
+          </div>
+          {conviction !== null && (
+            <div className="mt-1 h-1.5 w-full max-w-md overflow-hidden rounded bg-slate-800">
+              <div className={dir === 'BULLISH' ? 'h-1.5 rounded bg-emerald-500' : dir === 'BEARISH' ? 'h-1.5 rounded bg-rose-500' : 'h-1.5 rounded bg-slate-400'}
+                style={{ width: `${Math.max(0, Math.min(100, Number(conviction) || 0))}%` }} />
+            </div>
+          )}
+          {(bullish.length > 0 || bearish.length > 0) && (
+            <div className="mt-3 grid gap-2 lg:grid-cols-2">
+              {bullish.length > 0 && <FactorSection stance="BULLISH" factors={bullish} />}
+              {bearish.length > 0 && <FactorSection stance="BEARISH" factors={bearish} />}
+            </div>
+          )}
+          {neutral.length > 0 && <NeutralTiles factors={neutral} />}
+          {parsed.levels && <LevelsRow levels={parsed.levels} />}
+          {compact && hiddenCount > 0 && (
+            <div className="mt-1 text-[11px] text-slate-500">+{hiddenCount} more factor{hiddenCount === 1 ? '' : 's'} — Show details</div>
+          )}
+        </>
+      ) : (
+        <>
+          <div className={`text-sm font-semibold ${a.read ? 'text-slate-400' : 'text-slate-100'}`}>{String(a.title || '')}</div>
+          {fallbackBody && (
+            <div className={`mt-1 whitespace-pre-wrap text-xs leading-relaxed text-slate-300 ${long && !expanded ? 'max-h-24 overflow-hidden' : ''}`}>
+              {fallbackBody}
+            </div>
+          )}
+        </>
+      )}
+
+      {expanded && bodyText && (
+        <details className="mt-2 text-xs">
+          <summary className="cursor-pointer select-none text-[11px] text-slate-500 hover:text-slate-300">Raw message</summary>
+          <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap rounded bg-slate-950/60 p-2 text-[11px] text-slate-400">{bodyText}</pre>
+        </details>
+      )}
+
+      <div className="mt-2 flex flex-wrap gap-2 text-xs">
+        {showToggle && (
+          <button onClick={onToggle} className="text-[11px] text-sky-400 hover:underline">
+            {expanded ? 'Show less' : parsed.isAnalysis ? 'Show details' : 'Show more'}
+          </button>
         )}
         {!a.read && (
           <button onClick={() => onMarkRead(Number(a.id))}
@@ -1840,6 +1978,10 @@ function StockDetailPanel({ detail, symbol, kind, loading, onClose, onMarkRead, 
   const [section, setSection] = useState<'alerts' | 'trades'>('alerts')
   const series = useMemo(() => ((detail?.score_series as Json[] | undefined) ?? []), [detail])
   const alerts = (detail?.alerts as Json[] | undefined) ?? []
+  const orderedAlerts = useMemo(
+    () => [...alerts].sort((a: Json, b: Json) => String(b.ts || '').localeCompare(String(a.ts || ''))),
+    [alerts],
+  )
   const trades = (detail?.trades as Json[] | undefined) ?? []
   const scores = useMemo(
     () => series.map((p: Json) => Number(p.score)).filter((v: number) => Number.isFinite(v)),
@@ -1958,7 +2100,7 @@ function StockDetailPanel({ detail, symbol, kind, loading, onClose, onMarkRead, 
 
       {section === 'alerts' ? (
         <div className="space-y-2">
-          {alerts.length === 0 ? <div className="text-xs text-slate-500">No alerts for this symbol.</div> : alerts.map((a: Json) => (
+          {orderedAlerts.length === 0 ? <div className="text-xs text-slate-500">No alerts for this symbol.</div> : orderedAlerts.map((a: Json) => (
             <AlertItemCard key={Number(a.id)} a={a} onMarkRead={onMarkRead} onNavigate={onNavigate}
               expanded={Boolean(expandedIds[Number(a.id)])} onToggle={() => onToggle(Number(a.id))} />
           ))}
@@ -1997,6 +2139,7 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
   const [date, setDate] = useState(todayIst())
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [escalatedOnly, setEscalatedOnly] = useState(false)
+  const [sortMode, setSortMode] = useState<'important' | 'newest'>('important')
   const [symbol, setSymbol] = useState('')
   const [q, setQ] = useState('')
   const [groups, setGroups] = useState<Json[]>([])
@@ -2145,12 +2288,21 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
   const filteredGroups = useMemo(() => {
     const sym = symbol.trim().toUpperCase()
     const needle = q.trim().toLowerCase()
-    return groups.filter((g: Json) => {
+    const filtered = groups.filter((g: Json) => {
       if (sym && !String(g.symbol).toUpperCase().includes(sym)) return false
       if (needle && !(`${String(g.symbol)} ${String(g.latest_title || '')}`.toLowerCase().includes(needle))) return false
       return true
     })
-  }, [groups, symbol, q])
+    return [...filtered].sort(sortMode === 'important'
+      ? compareAlertGroupsByImportance
+      : (a: Json, b: Json) => String(b.last_ts || '').localeCompare(String(a.last_ts || '')))
+  }, [groups, symbol, q, sortMode])
+
+  const orderedItems = useMemo(() => (
+    sortMode === 'important'
+      ? [...items].sort(compareAlertsByImportance)
+      : [...items].sort((a: Json, b: Json) => (Number(b.id) || 0) - (Number(a.id) || 0))
+  ), [items, sortMode])
 
   const maxActivity = useMemo(() => {
     let m = 0
@@ -2220,6 +2372,14 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
           {view === 'timeline' && (
             <label className="flex items-center gap-1 text-slate-300"><input type="checkbox" checked={escalatedOnly} onChange={(e) => setEscalatedOnly(e.target.checked)} /> Escalated</label>
           )}
+          <label className="flex items-center gap-1 text-slate-300" title="Priority, then action-required, then signal score, then newest">
+            Sort
+            <select value={sortMode} onChange={(e) => setSortMode(e.target.value as 'important' | 'newest')}
+              className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-slate-200">
+              <option value="important">Most important</option>
+              <option value="newest">Newest first</option>
+            </select>
+          </label>
           <input value={symbol} onChange={(e) => setSymbol(e.target.value.toUpperCase())} placeholder="Symbol"
             className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1" />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search text"
@@ -2360,12 +2520,12 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
       )}
 
       {(view === 'timeline' || !isPrimary) && (
-        <Card title={`Timeline${kind ? ` · ${kind}` : ''} · ${date} (${items.length})`}>
-          {items.length === 0 ? <div className="text-sm text-slate-500">No alerts for this filter.</div> : (
+        <Card title={`Timeline${kind ? ` · ${kind}` : ''} · ${date} (${orderedItems.length}) · ${sortMode === 'important' ? 'most important first' : 'newest first'}`}>
+          {orderedItems.length === 0 ? <div className="text-sm text-slate-500">No alerts for this filter.</div> : (
             <div className="space-y-2">
               {(() => {
                 const map = new Map<string, Json[]>()
-                for (const a of items) {
+                for (const a of orderedItems) {
                   const day = istDay(a.ts) || 'unknown'
                   if (!map.has(day)) map.set(day, [])
                   map.get(day)!.push(a)
@@ -3201,7 +3361,7 @@ export default function App() {
   }, [latestAlertId, latestAlert])
   useEffect(() => {
     if (!toast || toastPaused) return
-    const priority = String(toast.priority || '')
+    const priority = parseAlertContent(toast).priority || String(toast.priority || '')
     const ttl = priority === 'CRITICAL' || priority === 'HIGH' ? 10000 : 6000
     const timer = window.setTimeout(dismissToast, ttl)
     return () => window.clearTimeout(timer)
@@ -3215,6 +3375,13 @@ export default function App() {
   const liveTone = useMemo(() => connected
     ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
     : 'bg-amber-500/15 text-amber-300 ring-amber-500/30', [connected])
+  const toastParsed = useMemo(() => (toast ? parseAlertContent(toast) : null), [toast])
+  const toastPriority = toastParsed?.priority || String(toast?.priority || '')
+  const toastTopFactor = toastParsed?.isAnalysis
+    ? (toastParsed.bearish[0] || toastParsed.bullish[0] || toastParsed.neutral[0] || null)
+    : null
+  const toastDirection = toastParsed?.direction || (toast?.direction ? String(toast.direction).toUpperCase() : null)
+  const toastChange = toastParsed?.changePct ?? null
 
   if (checking) return <div className="flex min-h-screen items-center justify-center text-slate-400">Loading…</div>
   if (!session) return <Login onLogin={setSession} />
@@ -3246,7 +3413,7 @@ export default function App() {
       </main>
       {toast && (
         <div
-          role={String(toast.priority) === 'CRITICAL' || String(toast.priority) === 'HIGH' ? 'alert' : 'status'}
+          role={toastPriority === 'CRITICAL' || toastPriority === 'HIGH' ? 'alert' : 'status'}
           onMouseEnter={() => setToastPaused(true)}
           onMouseLeave={() => setToastPaused(false)}
           onFocus={() => setToastPaused(true)}
@@ -3256,11 +3423,40 @@ export default function App() {
             <button onClick={() => { setTab('alerts'); dismissToast() }}
               className="min-w-0 flex-1 rounded text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-500">
               <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                <Pill className={alertPriorityClass(String(toast.priority))}>{String(toast.priority)}</Pill>
+                <Pill className={alertPriorityClass(toastPriority)}>{toastPriority}</Pill>
                 <span className="text-slate-400">{String(toast.kind)}</span>
-                {toast.symbol && <span className="text-sky-300">{String(toast.symbol)}</span>}
+                {(toast.symbol || toastParsed?.symbol) && <span className="text-sky-300">{String(toast.symbol || toastParsed?.symbol)}</span>}
+                {toastParsed?.price && (
+                  <span className="font-mono text-slate-200">
+                    {toastParsed.price}
+                    {toastChange !== null && Number.isFinite(toastChange) && (
+                      <span className={toastChange >= 0 ? ' ml-1 text-emerald-400' : ' ml-1 text-rose-400'}>
+                        {toastChange >= 0 ? '▲' : '▼'} {toastChange >= 0 ? '+' : ''}{fmtNum(toastChange, 2)}%
+                      </span>
+                    )}
+                  </span>
+                )}
               </div>
-              <div className="mt-1 text-sm text-slate-100">{String(toast.title || '')}</div>
+              {toastParsed?.isAnalysis ? (
+                <>
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
+                    <span className="font-mono font-semibold text-slate-100">{fmtNum(toastParsed.score, 1)}</span>
+                    {toastDirection && (
+                      <span className={toastDirection === 'BULLISH' ? 'text-emerald-400' : toastDirection === 'BEARISH' ? 'text-rose-400' : 'text-slate-300'}>
+                        {toastDirection}
+                      </span>
+                    )}
+                    {toastParsed.convictionPct !== null && <span className="text-xs text-slate-400">{fmtNum(toastParsed.convictionPct, 1)}%</span>}
+                  </div>
+                  {toastTopFactor && (
+                    <div className="mt-0.5 truncate text-xs text-slate-300">
+                      {toastTopFactor.label}: {toastTopFactor.value}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="mt-1 text-sm text-slate-100">{String(toast.title || '')}</div>
+              )}
             </button>
             <button onClick={dismissToast} aria-label="Dismiss notification" title="Dismiss"
               className="-mr-1 -mt-1 rounded p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-500">
