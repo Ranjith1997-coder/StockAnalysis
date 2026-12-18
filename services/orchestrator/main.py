@@ -554,6 +554,13 @@ def _alert_meta(stock_obj) -> dict:
             meta["score"] = float(score_result.total_score)
             meta["level"] = score_result.priority.name
             meta["direction"] = score_result.dominant_sentiment
+            for attr_key, meta_key in (("confidence_pct", "conviction_pct"),
+                                       ("signal_alignment", "alignment"),
+                                       ("base_score", "base_score"),
+                                       ("alignment_bonus", "alignment_bonus")):
+                val = getattr(score_result, attr_key, None)
+                if val is not None:
+                    meta[meta_key] = val
         except (AttributeError, TypeError, ValueError) as exc:
             logger.debug(f"[alert_meta] score fields unavailable for {stock_obj.stock_symbol}: {exc}")
     neutral = stock_obj.analysis.get("NEUTRAL", {}) or {}
@@ -561,6 +568,15 @@ def _alert_meta(stock_obj) -> dict:
         if key in neutral:
             meta["setup"] = key
             break
+    setup_key = meta.get("setup")
+    if setup_key == "RANGE_BOUND_SETUP":
+        meta["direction"] = "NEUTRAL"
+    elif setup_key in ("GAMMA_TRAP", "SKEW_FADE_SETUP"):
+        raw_setup = neutral.get(setup_key)
+        if isinstance(raw_setup, dict):
+            setup_dir = raw_setup.get("direction") or raw_setup.get("fade_direction")
+            if setup_dir:
+                meta["direction"] = str(setup_dir).upper()
     if "direction" not in meta:
         if stock_obj.analysis.get("BULLISH"):
             meta["direction"] = "BULLISH"

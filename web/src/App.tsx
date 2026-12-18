@@ -2042,9 +2042,6 @@ function AlertItemCard({ a, onMarkRead, onNavigate, expanded, onToggle }: {
           </span>
         )}
         {a.setup && !setup && <Pill className="bg-emerald-500/10 text-emerald-300 ring-emerald-500/25">{String(a.setup)}</Pill>}
-        {a.telegram_forward && (a.telegram_sent
-          ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">Telegram sent</Pill>
-          : <Pill className="bg-rose-500/15 text-rose-300 ring-rose-500/30">Telegram failed</Pill>)}
         <span className="font-mono text-slate-400">{fmtTimeIst(a.ts)}</span>
         {Number(a.dup_count) > 1 && (
           <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">×{Number(a.dup_count)}</Pill>
@@ -2336,7 +2333,6 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
   const detailRef = useRef<HTMLDivElement | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [info, setInfo] = useState<string | null>(null)
-  const [prefs, setPrefs] = useState<Json | null>(null)
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({})
   const [busy, setBusy] = useState(false)
 
@@ -2376,12 +2372,6 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
     } catch { /* optional */ }
   }, [date])
 
-  const loadPrefs = useCallback(async () => {
-    try { setPrefs((await api<Json>('/api/v1/alerts/preferences')).preferences ?? {}) } catch (err) {
-      if (err instanceof ApiError && err.status === 401) onAuthFail()
-    }
-  }, [onAuthFail])
-
   const closeStock = useCallback(() => {
     openReqRef.current += 1
     setStockDetail(null)
@@ -2397,7 +2387,6 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
   }, [])
 
   useEffect(() => { void load(); void loadSession() }, [load, loadSession])
-  useEffect(() => { void loadPrefs() }, [loadPrefs])
   useEffect(() => { closeStock() }, [date, kind, view, isPrimary, closeStock])
   const latestId = snapshot?.overview?.alert_summary?.latest?.id
   useEffect(() => { if (latestId !== undefined) void load() }, [latestId, load])
@@ -2432,21 +2421,6 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
       setInfo(`Marked ${kind || 'all'} alerts as read`)
       void load()
     } catch (err) { setError(err instanceof Error ? err.message : 'read-all failed') } finally { setBusy(false) }
-  }
-
-  async function togglePref(key: string, value: string) {
-    try {
-      const res = await api<Json>('/api/v1/alerts/preferences', { method: 'PUT', headers, body: JSON.stringify({ updates: { [key]: value } }) })
-      setPrefs(res.preferences ?? {})
-    } catch (err) { setError(err instanceof Error ? err.message : 'preference update failed') }
-  }
-
-  async function sendTest() {
-    setBusy(true); setInfo(null)
-    try {
-      await api('/api/v1/alerts/test-escalation', { method: 'POST', headers })
-      setInfo('Test escalation queued — check the inbox and Telegram (critical path)')
-    } catch (err) { setError(err instanceof Error ? err.message : 'test failed') } finally { setBusy(false) }
   }
 
   async function openStock(sym: string) {
@@ -2501,7 +2475,6 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
     return Math.max(1, m)
   }, [activity])
 
-  const paperExitPref = String(prefs?.['telegram.paper_exits'] ?? 'off') === 'on'
 
   return (
     <div className="space-y-4">
@@ -2573,16 +2546,6 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
             className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1" />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search text"
             className="w-40 rounded border border-slate-700 bg-slate-950 px-2 py-1" />
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-3 rounded border border-slate-800 bg-slate-950/40 px-3 py-2 text-xs text-slate-300">
-          <span className="text-slate-500">Alert settings:</span>
-          <label className="flex items-center gap-1">
-            <input type="checkbox" checked={paperExitPref} disabled={!prefs}
-              onChange={(e) => void togglePref('telegram.paper_exits', e.target.checked ? 'on' : 'off')} />
-            Telegram also for paper exits (default off)
-          </label>
-          <button disabled={busy} onClick={() => void sendTest()}
-            className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800 disabled:opacity-40">Send test escalation</button>
         </div>
       </Card>
 
@@ -2983,9 +2946,9 @@ function SignalCard({ it }: { it: Json }) {
           {shadow.priority && <Pill className={alertPriorityClass(String(shadow.priority))}>{String(shadow.priority)}</Pill>}
         </div>
       )}
-      {it.message_text && (
+      {it.message_text && !setupCard && (
         <details className="mt-2 text-xs text-slate-400">
-          <summary className="cursor-pointer">Raw analysis message{setupCard ? ' · setup text' : ''}</summary>
+          <summary className="cursor-pointer">Raw analysis message</summary>
           <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap rounded bg-slate-950 p-2 text-[11px] text-slate-400">{String(it.message_text)}</pre>
         </details>
       )}

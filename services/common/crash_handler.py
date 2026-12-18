@@ -61,7 +61,9 @@ def install_crash_handler(service_name: str):
                 "parse_mode": "HTML",
                 "message_type": "crash",
                 "symbol": service_name,
+                "alert_kind": "system",
                 "priority": "CRITICAL",
+                "action_required": "1",
                 "timestamp": str(time.time()),
             }, maxlen=1000)
             rc.close()

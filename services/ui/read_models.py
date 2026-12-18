@@ -647,7 +647,7 @@ def get_overview(redis, settings: Settings, now: datetime | None = None) -> dict
         if latest_items:
             top = latest_items[0]
             alert_summary["latest"] = {k: top.get(k) for k in
-                                       ("id", "title", "kind", "priority", "symbol", "ts")}
+                                       ("id", "title", "kind", "priority", "symbol", "ts", "payload")}
     except Exception as exc:
         logger.warning("[ui-read] alert summary failed: %s", exc)
         alert_summary = {"total": 0, "unread": 0, "by_kind": {}, "unread_by_kind": {},

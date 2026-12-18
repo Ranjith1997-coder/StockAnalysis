@@ -269,7 +269,92 @@ function finalizeFactor(factor: AlertFactor): AlertFactor {
   }
 }
 
+function mapStructuredFactor(raw: any): AlertFactor | null {
+  if (!raw || typeof raw !== 'object') return null
+  const label = String(raw.label || '').trim()
+  if (!label) return null
+  const badge = raw.badge ? String(raw.badge) : undefined
+  const detail = raw.detail ? String(raw.detail) : undefined
+  return { label, value: String(raw.value ?? ''), badge, detail }
+}
+
+function mapStructuredSetup(raw: any): AlertSetup | null {
+  if (!raw || typeof raw !== 'object' || !raw.type) return null
+  const boxRaw = raw.box && typeof raw.box === 'object' ? raw.box : null
+  const box: AlertBox | undefined = boxRaw ? {
+    floor: boxRaw.floor != null ? Number(boxRaw.floor) : undefined,
+    ceiling: boxRaw.ceiling != null ? Number(boxRaw.ceiling) : undefined,
+    widthPct: boxRaw.width_pct != null ? Number(boxRaw.width_pct) : (boxRaw.widthPct != null ? Number(boxRaw.widthPct) : undefined),
+    spot: boxRaw.spot != null ? Number(boxRaw.spot) : undefined,
+    maxPain: boxRaw.max_pain != null ? Number(boxRaw.max_pain) : (boxRaw.maxPain != null ? Number(boxRaw.maxPain) : undefined),
+    maxPainDevPct: boxRaw.max_pain_dev_pct != null ? Number(boxRaw.max_pain_dev_pct) : (boxRaw.maxPainDevPct != null ? Number(boxRaw.maxPainDevPct) : undefined),
+  } : undefined
+  const conditions: AlertCondition[] = Array.isArray(raw.conditions)
+    ? raw.conditions.map((c: any) => ({
+        label: String(c?.label || '').trim(),
+        metric: c?.metric ? String(c.metric) : undefined,
+        passed: Boolean(c?.passed),
+      })).filter((c: AlertCondition) => c.label)
+    : []
+  return {
+    type: String(raw.type),
+    title: String(raw.title || raw.type),
+    conditionsMet: Number(raw.conditions_met ?? raw.conditionsMet ?? conditions.filter((c) => c.passed).length),
+    conditionsTotal: Number(raw.conditions_total ?? raw.conditionsTotal ?? conditions.length),
+    conditions,
+    box: raw.type === 'RANGE_BOUND_SETUP' ? box : undefined,
+    direction: raw.direction ? String(raw.direction).toUpperCase() : null,
+    tradeLine: raw.trade_line || raw.tradeLine || null,
+    mode: raw.mode || null,
+  }
+}
+
+function parseStructuredPayload(alert: Record<string, any>): ParsedAlert | null {
+  const payload = alert.payload && typeof alert.payload === 'object' ? alert.payload : null
+  const structured = payload && typeof payload.structured === 'object' ? payload.structured : null
+  if (!structured) return null
+  const factors = structured.factors && typeof structured.factors === 'object' ? structured.factors : {}
+  const mapFactors = (raw: any): AlertFactor[] => (
+    Array.isArray(raw) ? raw.map(mapStructuredFactor).filter((f: AlertFactor | null): f is AlertFactor => f !== null) : []
+  )
+  const bullish = mapFactors(factors.BULLISH)
+  const bearish = mapFactors(factors.BEARISH)
+  const neutral = mapFactors(factors.NEUTRAL)
+  const setupCard = mapStructuredSetup(structured.setup_data)
+  const levelsRaw = structured.levels && typeof structured.levels === 'object' ? structured.levels : null
+  const levels: AlertLevels | null = levelsRaw ? {
+    support: levelsRaw.support ? String(levelsRaw.support) : undefined,
+    resistance: levelsRaw.resistance ? String(levelsRaw.resistance) : undefined,
+    range: levelsRaw.range ? String(levelsRaw.range) : undefined,
+  } : null
+  const textLines = Array.isArray(structured.text_lines)
+    ? structured.text_lines.map((line: any) => String(line)).filter((line: string) => line.trim())
+    : []
+  const hiddenCount = Math.max(0, bullish.length - 2) + Math.max(0, bearish.length - 2) + Math.max(0, neutral.length - 3)
+  return {
+    symbol: String(structured.symbol || alert.symbol || '').trim().toUpperCase(),
+    price: structured.price != null ? String(structured.price) : null,
+    changePct: structured.change_pct != null && Number.isFinite(Number(structured.change_pct)) ? Number(structured.change_pct) : null,
+    priority: structured.priority ? String(structured.priority).toUpperCase() : (alert.priority ? String(alert.priority).toUpperCase() : null),
+    score: structured.score != null && Number.isFinite(Number(structured.score)) ? Number(structured.score) : (alert.score != null ? Number(alert.score) : null),
+    direction: structured.direction ? String(structured.direction).toUpperCase() : null,
+    convictionPct: structured.conviction_pct != null && Number.isFinite(Number(structured.conviction_pct)) ? Number(structured.conviction_pct) : null,
+    alignment: structured.alignment ? String(structured.alignment) : null,
+    isAnalysis: Boolean(structured.is_analysis),
+    setupCard,
+    bullish,
+    bearish,
+    neutral,
+    levels,
+    cleanedLines: textLines,
+    rawBody: '',
+    hasMore: hiddenCount > 0,
+  }
+}
+
 export function parseAlertContent(alert: Record<string, any>): ParsedAlert {
+  const structured = parseStructuredPayload(alert)
+  if (structured) return structured
   const title = String(alert.title || '')
   const rawBody = String(alert.body_text || '')
   const payloadMeta = (alert.payload && typeof alert.payload === 'object' && alert.payload.meta) || {}

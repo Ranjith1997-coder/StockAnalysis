@@ -270,7 +270,9 @@ def _send_alert(redis: RedisProxy, message: str):
             "message": f"\U0001F6A8 <b>Auth Service Alert</b>\n\n{message}",
             "parse_mode": "HTML",
             "message_type": "auth_alert",
+            "alert_kind": "system",
             "priority": "HIGH",
+            "action_required": "1",
             "timestamp": str(datetime.now().isoformat()),
         }, maxlen=100)
     except Exception:

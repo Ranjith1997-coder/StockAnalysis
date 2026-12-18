@@ -21,14 +21,18 @@ def test_html_to_discord_markdown():
 
 def test_alert_meta_from_score_and_setup():
     score = SimpleNamespace(total_score=118.5, priority=SimpleNamespace(name="HIGH"),
-                            dominant_sentiment="BULLISH")
+                            dominant_sentiment="BULLISH", confidence_pct=68.0,
+                            signal_alignment="ALL_BULLISH", base_score=100.0,
+                            alignment_bonus=18.5)
     stock = SimpleNamespace(stock_symbol="NIFTY", analysis={
         "ScoreResult": score, "NEUTRAL": {"RANGE_BOUND_SETUP": {}},
         "BULLISH": {"RSI": {}}, "BEARISH": {},
     })
     meta = _alert_meta(stock)
     assert meta["score"] == 118.5 and meta["level"] == "HIGH"
-    assert meta["setup"] == "RANGE_BOUND_SETUP" and meta["direction"] == "BULLISH"
+    assert meta["setup"] == "RANGE_BOUND_SETUP" and meta["direction"] == "NEUTRAL"
+    assert meta["conviction_pct"] == 68.0 and meta["alignment"] == "ALL_BULLISH"
+    assert meta["base_score"] == 100.0 and meta["alignment_bonus"] == 18.5
 
 
 def test_alert_meta_fallback_without_score():

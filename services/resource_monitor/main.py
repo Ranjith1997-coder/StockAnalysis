@@ -440,15 +440,24 @@ def _alert_cooldown_ok(rc: sync_redis.Redis, alert_name: str, cooldown: int) -> 
 
 
 def _send_alert(rc: sync_redis.Redis, message: str, alert_name: str = ""):
-    """Send an alert via the notification:jobs stream."""
+    """Send an alert via the notification:jobs stream (ops Telegram for critical/high)."""
     try:
+        if alert_name.startswith(("service_offline", "rss_crit")):
+            priority, action_required = "CRITICAL", "1"
+        elif alert_name in ("cpu_high", "ram_high", "redis_mem_high"):
+            priority, action_required = "HIGH", "1"
+        else:
+            priority, action_required = "MEDIUM", "0"
         rc.xadd("notification:jobs", {
             "chat_type": "intraday",
             "message": message,
             "parse_mode": "HTML",
             "message_type": "resource_alert",
+            "alert_kind": "system",
+            "priority": priority,
+            "action_required": action_required,
             "symbol": "",
-            "timestamp": str(datetime.now()),
+            "timestamp": datetime.now().isoformat(timespec="seconds"),
         }, maxlen=1000)
         # Increment alert count in daily rollup
         today = str(date.today())

@@ -88,12 +88,14 @@ def test_alerts_preferences_and_test_escalation(tmp_path):
     client, redis, settings, csrf, _store = _make(tmp_path)
     headers = {"X-CSRF-Token": csrf}
     prefs = client.get("/api/v1/alerts/preferences").json()["preferences"]
-    assert prefs["telegram.paper_exits"] == "off"
+    assert "telegram.paper_exits" not in prefs
+    assert prefs["dup_window_min"] == "10"
     put = client.put("/api/v1/alerts/preferences", headers=headers,
-                     json={"updates": {"telegram.paper_exits": "on"}})
-    assert put.status_code == 200 and put.json()["preferences"]["telegram.paper_exits"] == "on"
+                     json={"updates": {"dup_window_min": 5, "sound": "on"}})
+    assert put.status_code == 200 and put.json()["preferences"]["dup_window_min"] == "5"
+    assert put.json()["preferences"]["sound"] == "on"
     bad = client.put("/api/v1/alerts/preferences", headers=headers,
-                     json={"updates": {"telegram.paper_exits": "maybe"}})
+                     json={"updates": {"telegram.paper_exits": "on"}})
     assert bad.status_code == 422
     assert client.post("/api/v1/alerts/test-escalation").status_code == 403
     test_esc = client.post("/api/v1/alerts/test-escalation", headers=headers)
@@ -101,6 +103,30 @@ def test_alerts_preferences_and_test_escalation(tmp_path):
     stream = [f for s, f in redis.streams if s == "notification:jobs"]
     assert stream and stream[-1]["priority"] == "CRITICAL"
     assert stream[-1]["alert_kind"] == "system" and stream[-1]["action_required"] == "1"
+
+
+def test_ops_telegram_uses_only_ops_chat(monkeypatch):
+    for var in ("TELEGRAM_OPS_TOKEN", "TELEGRAM_OPS_CHAT_ID", "TELEGRAM_ALERTS_TOKEN", "TELEGRAM_ALERTS_CHAT_ID"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("TELEGRAM_INTRADAY_TOKEN", "legacy-token")
+    monkeypatch.setenv("TELEGRAM_INTRADAY_CHAT_ID", "legacy-chat")
+    calls = []
+
+    def fake_send(token, chat, message, parse_mode=None):
+        calls.append((token, chat, message, parse_mode))
+        return True
+
+    monkeypatch.setattr(notif_main, "_send_telegram", fake_send)
+    ok, chat = notif_main._send_alert_to_telegram(
+        {"priority": "CRITICAL", "title": "FATAL CRASH"}, {"message": "boom"})
+    assert ok is False and chat == "ops" and calls == []
+    monkeypatch.setenv("TELEGRAM_OPS_TOKEN", "ops-token")
+    monkeypatch.setenv("TELEGRAM_OPS_CHAT_ID", "ops-chat")
+    ok, chat = notif_main._send_alert_to_telegram(
+        {"priority": "CRITICAL", "title": "FATAL CRASH"}, {"message": "boom", "parse_mode": "HTML"})
+    assert ok is True and chat == "ops"
+    assert calls[0][0] == "ops-token" and calls[0][1] == "ops-chat"
+    assert calls[0][2].startswith("🚨 ")
 
 
 def test_hub_handle_job_routes_by_mode(tmp_path):
@@ -118,23 +144,23 @@ def test_hub_handle_job_routes_by_mode(tmp_path):
             self.published.append((channel, payload))
 
     rc = _Rc()
-    routine = notif_main.handle_job(rc, store, _job("RSI signal <b>NIFTY</b>"), "critical", fake_notify)
+    routine = notif_main.handle_job(rc, store, _job("RSI signal <b>NIFTY</b>"), "ops_only", fake_notify)
     assert routine["telegram_forward"] is False
     assert sent == []
     crash = notif_main.handle_job(rc, store, _job("<b>FATAL CRASH</b> boom", message_type="crash"),
-                                  "critical", fake_notify)
+                                  "ops_only", fake_notify)
     assert crash["telegram_forward"] is True and crash["_telegram_ok"] is True
     assert sent == [(crash["id"], "system", "CRITICAL")]
     paper = notif_main.handle_job(rc, store, _job("Paper exit STOP_LOSS",
                                                   alert_kind="paper", priority="HIGH"),
-                                  "critical", fake_notify)
+                                  "ops_only", fake_notify)
     assert paper["telegram_forward"] is False and len(sent) == 1
-    # mode=all (AL-1 validation): routine alerts are forwarded as well
+    # even legacy mode=all never forwards routine alerts to Telegram (ops-only policy)
     t2 = notif_main.handle_job(rc, store, _job("RSI signal 2 <b>NIFTY</b>"), "all", fake_notify)
-    assert t2["telegram_forward"] is True and len(sent) == 2
-    # failed escalation is recorded on the alert
+    assert t2["telegram_forward"] is False and len(sent) == 1
+    # failed ops escalation is recorded on the alert
     fail = notif_main.handle_job(rc, store, _job("<b>FATAL CRASH</b> again", message_type="crash"),
-                                 "critical", lambda a, j: (False, "alerts"))
+                                 "ops_only", lambda a, j: (False, "ops"))
     assert fail["_telegram_ok"] is False
     from lib.alerts import alerts_summary
     assert alerts_summary(store.path)["escalation_failed"] == 1

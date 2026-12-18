@@ -20,6 +20,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from lib.alert_payload import build_structured, strip_leading_decor
 from lib.logging_util import get_logger
 
 logger = get_logger("alerts")
@@ -28,8 +29,8 @@ IST = ZoneInfo("Asia/Kolkata")
 KINDS = ("system", "session", "paper", "live_options", "positional", "intraday")
 PRIORITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 _PRIORITY_RANK = {p: i for i, p in enumerate(PRIORITIES)}
-TELEGRAM_MODES = ("all", "critical", "off")
-PREF_DEFAULTS = {"telegram.paper_exits": "off", "sound": "off", "dup_window_min": "10"}
+TELEGRAM_MODES = ("ops_only", "off")
+PREF_DEFAULTS = {"sound": "off", "dup_window_min": "10"}
 _BLOCK_TAGS = {"p", "div", "li", "tr", "h1", "h2", "h3", "h4", "pre", "blockquote", "section"}
 _BR_TAGS = {"br"}
 _SCHEMA = """
@@ -304,11 +305,24 @@ def classify_alert(fields: dict, now: datetime | None = None) -> dict:
     else:
         action_required = _as_bool(explicit_action)
 
-    title = str(fields.get("alert_title") or "").strip()[:140] or _first_line(body_text)
+    structured = build_structured(body_text, symbol=symbol, priority=priority, meta=meta)
+    title_priority = structured.get("title_priority")
+    if explicit_priority not in PRIORITIES and title_priority in PRIORITIES:
+        priority = title_priority
+    structured["priority"] = priority
+
+    clean_title = strip_leading_decor(_first_line(body_text))
+    title = str(fields.get("alert_title") or "").strip()[:140] or clean_title[:140] or "(empty alert)"
+    dedupe_source = json.dumps(structured, sort_keys=True, separators=(",", ":"), default=str)
     dedupe = hashlib.sha256(
-        f"{kind}|{symbol or ''}|{source}|{_norm_for_hash(body_text)[:120]}".encode("utf-8")
+        f"{kind}|{symbol or ''}|{source}|{dedupe_source}".encode("utf-8")
     ).hexdigest()[:32]
-    payload = {"chat_type": chat_type, "message_type": source}
+    payload = {
+        "schema_version": 2,
+        "chat_type": chat_type,
+        "message_type": source,
+        "structured": structured,
+    }
     for key in ("alert_kind", "priority", "alert_title"):
         if fields.get(key):
             payload[key] = str(fields[key])
@@ -320,23 +334,30 @@ def classify_alert(fields: dict, now: datetime | None = None) -> dict:
     except (TypeError, ValueError):
         score = None
     if score is None:
+        score = structured.get("score")
+    if score is None:
         match = re.search(r"score\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)", text_l)
         if match:
             try:
                 score = float(match.group(1))
             except ValueError:
                 score = None
-    setup = meta.get("setup") or fields.get("setup") or None
-    direction = meta.get("direction") or fields.get("direction") or None
+    setup_data = structured.get("setup_data") or {}
+    setup = meta.get("setup") or fields.get("setup") or setup_data.get("type") or None
+    direction = meta.get("direction") or fields.get("direction") or structured.get("direction") or None
+    if setup_data.get("type") == "RANGE_BOUND_SETUP":
+        direction = "NEUTRAL"
+    elif setup_data.get("direction"):
+        direction = setup_data["direction"]
     return {
         "ts": _parse_ts(fields.get("timestamp"), now),
         "kind": kind,
         "priority": priority,
         "source": source,
-        "symbol": symbol,
+        "symbol": symbol or structured.get("symbol"),
         "title": title,
-        "body_text": body_text,
-        "body_html": message if parse_mode == "HTML" else None,
+        "body_text": "",
+        "body_html": None,
         "payload_json": json.dumps(payload),
         "link_json": json.dumps(_parse_link(fields)) if _parse_link(fields) else None,
         "action_required": 1 if action_required else 0,
@@ -348,25 +369,19 @@ def classify_alert(fields: dict, now: datetime | None = None) -> dict:
 
 
 def decide_telegram_forward(kind: str, priority: str, action_required: bool,
-                            mode: str, prefs: dict | None = None) -> bool:
-    """Routing policy: which alerts escalate to Telegram."""
-    prefs = prefs or {}
-    mode = (mode or "all").strip().lower()
-    if kind == "session":
+                            mode: str | None = None, prefs: dict | None = None) -> bool:
+    """Ops-only Telegram policy.
+
+    Trading/signal/composite/paper/session alerts are dashboard-only. Only
+    critical system/ops events (or ops action-required events) escalate.
+    ``mode``/``prefs`` are accepted for backwards compatibility; ``mode='off'``
+    disables Telegram entirely.
+    """
+    if str(os.environ.get("TELEGRAM_OPS_ENABLED", "true")).strip().lower() in ("0", "false", "off", "no"):
         return False
-    if mode == "off":
+    if mode is not None and str(mode).strip().lower() == "off":
         return False
-    if mode == "all":
-        return True
-    # "critical" (and any unknown value fails safe to critical-only routing)
-    if action_required:
-        return True
-    if kind == "system" and priority in ("CRITICAL", "HIGH"):
-        return True
-    if kind == "paper" and priority == "HIGH" and \
-            str(prefs.get("telegram.paper_exits", "off")).strip().lower() == "on":
-        return True
-    return False
+    return kind == "system" and (priority in ("CRITICAL", "HIGH") or bool(action_required))
 
 
 # ── Store ────────────────────────────────────────────────────────────────
@@ -402,9 +417,9 @@ class AlertStore:
                        body_text, body_html, payload_json, link_json, action_required,
                        telegram_forward, telegram_sent, dedupe_hash, dup_count, read,
                        score, setup, direction)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,1,0,?,?,?)""",
+                   VALUES (?,?,?,?,?,?,'',NULL,?,?,?,?,0,?,1,0,?,?,?)""",
                 (alert["ts"], alert["kind"], alert["priority"], alert["source"],
-                 alert["symbol"], alert["title"], alert["body_text"], alert["body_html"],
+                 alert["symbol"], alert["title"],
                  alert["payload_json"], alert["link_json"], alert["action_required"],
                  1 if alert.get("telegram_forward") else 0, alert["dedupe_hash"],
                  alert.get("score"), alert.get("setup"), alert.get("direction")),
@@ -432,7 +447,7 @@ class AlertStore:
 def process_job(store: AlertStore, fields: dict, *, mode: str | None = None,
                 now: datetime | None = None) -> dict:
     """Classify → decide routing → persist one notification:jobs message."""
-    mode = mode if mode is not None else os.environ.get("ALERT_TELEGRAM_MODE", "all")
+    mode = mode if mode is not None else os.environ.get("ALERT_TELEGRAM_MODE", "ops_only")
     prefs = store.preferences()
     alert = classify_alert(fields, now=now)
     alert["telegram_forward"] = decide_telegram_forward(
@@ -469,7 +484,7 @@ def set_preferences(db_path: str | Path, updates: dict) -> dict:
     for key, value in updates.items():
         if key not in PREF_DEFAULTS:
             raise ValueError(f"unknown preference {key!r}")
-        if key in ("telegram.paper_exits", "sound"):
+        if key == "sound":
             norm = str(value).strip().lower()
             if norm not in ("on", "off"):
                 raise ValueError(f"{key} must be 'on' or 'off'")
@@ -511,7 +526,7 @@ def _row_to_item(row: sqlite3.Row, *, include_html: bool = False) -> dict:
         "source": row["source"],
         "symbol": row["symbol"],
         "title": row["title"],
-        "body_text": row["body_text"],
+        "body_text": row["body_text"] or None,
         "payload": _json(row["payload_json"]),
         "link": _json(row["link_json"]),
         "action_required": bool(row["action_required"]),
@@ -560,9 +575,9 @@ def list_alerts(db_path: str | Path | None, *, kind: str | None = None,
         clauses.append("symbol LIKE ?")
         params.append(f"%{str(symbol).strip().upper()}%")
     if q:
-        clauses.append("(title LIKE ? OR body_text LIKE ? OR symbol LIKE ?)")
+        clauses.append("(title LIKE ? OR COALESCE(payload_json,'') LIKE ? OR COALESCE(body_text,'') LIKE ? OR symbol LIKE ?)")
         needle = f"%{q}%"
-        params.extend([needle, needle, needle])
+        params.extend([needle, needle, needle, needle])
     if before_id is not None:
         clauses.append("id < ?")
         params.append(int(before_id))
@@ -823,3 +838,108 @@ def alerts_activity(db_path: str | Path | None, date_str: str | None = None,
     out_series.sort(key=lambda x: x["total"], reverse=True)
     return {"bucket_minutes": bucket_minutes, "buckets": labels,
             "series": out_series, "totals": totals}
+
+
+# ── Maintenance / migration ──────────────────────────────────────────────
+
+def _payload_has_structured(payload: dict | None) -> bool:
+    return bool(isinstance(payload, dict) and isinstance(payload.get("structured"), dict))
+
+
+def backfill_structured_payloads(db_path: str | Path, *, limit: int | None = None) -> int:
+    """Convert legacy text-only alert rows into the structured v2 payload."""
+    path = Path(db_path)
+    if not path.exists():
+        return 0
+    updated = 0
+    with closing(connect(path)) as conn:
+        rows = conn.execute(
+            "SELECT id, symbol, priority, body_text, body_html, payload_json FROM alerts "
+            "WHERE COALESCE(body_text,'') != '' OR COALESCE(body_html,'') != '' "
+            "ORDER BY id ASC"
+        ).fetchall()
+        for row in rows:
+            if limit is not None and updated >= limit:
+                break
+            payload = {}
+            if row["payload_json"]:
+                try:
+                    parsed = json.loads(row["payload_json"])
+                    if isinstance(parsed, dict):
+                        payload = parsed
+                except (TypeError, ValueError):
+                    payload = {}
+            if _payload_has_structured(payload):
+                continue
+            text = row["body_text"] or html_to_text(row["body_html"] or "")
+            if not text.strip():
+                continue
+            structured = build_structured(text, symbol=row["symbol"], priority=row["priority"])
+            payload["schema_version"] = 2
+            payload["structured"] = structured
+            conn.execute("UPDATE alerts SET payload_json = ? WHERE id = ?",
+                         (json.dumps(payload), int(row["id"])))
+            updated += 1
+        conn.commit()
+    return updated
+
+
+def clear_legacy_text(db_path: str | Path, *, only_structured: bool = True) -> int:
+    """Drop persisted rendered text from legacy rows (after backfill)."""
+    path = Path(db_path)
+    if not path.exists():
+        return 0
+    cleared = 0
+    with closing(connect(path)) as conn:
+        rows = conn.execute(
+            "SELECT id, payload_json FROM alerts "
+            "WHERE COALESCE(body_text,'') != '' OR body_html IS NOT NULL"
+        ).fetchall()
+        for row in rows:
+            if only_structured:
+                payload = None
+                if row["payload_json"]:
+                    try:
+                        payload = json.loads(row["payload_json"])
+                    except (TypeError, ValueError):
+                        payload = None
+                if not _payload_has_structured(payload):
+                    continue
+            conn.execute("UPDATE alerts SET body_text = '', body_html = NULL WHERE id = ?",
+                         (int(row["id"]),))
+            cleared += 1
+        conn.commit()
+    return cleared
+
+
+def purge_old_alerts(db_path: str | Path, *, retention_days: int = 90,
+                     system_retention_days: int = 180,
+                     now: datetime | None = None, dry_run: bool = False) -> int:
+    """Delete alerts past retention (shorter for trading alerts, longer for system)."""
+    path = Path(db_path)
+    if not path.exists():
+        return 0
+    now = now or datetime.now(IST)
+    trade_cutoff = (now - timedelta(days=max(1, int(retention_days)))).astimezone(IST).isoformat(timespec="seconds")
+    system_cutoff = (now - timedelta(days=max(1, int(system_retention_days)))).astimezone(IST).isoformat(timespec="seconds")
+    with closing(connect(path)) as conn:
+        trade_count = conn.execute(
+            "SELECT COUNT(*) FROM alerts WHERE kind != 'system' AND ts < ?", (trade_cutoff,)
+        ).fetchone()[0]
+        system_count = conn.execute(
+            "SELECT COUNT(*) FROM alerts WHERE kind = 'system' AND ts < ?", (system_cutoff,)
+        ).fetchone()[0]
+        total = int(trade_count) + int(system_count)
+        if not dry_run and total:
+            conn.execute("DELETE FROM alerts WHERE kind != 'system' AND ts < ?", (trade_cutoff,))
+            conn.execute("DELETE FROM alerts WHERE kind = 'system' AND ts < ?", (system_cutoff,))
+            conn.commit()
+    return total
+
+
+def vacuum_db(db_path: str | Path) -> None:
+    path = Path(db_path)
+    if not path.exists():
+        return
+    with closing(connect(path)) as conn:
+        conn.execute("VACUUM")
