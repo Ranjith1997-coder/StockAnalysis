@@ -203,6 +203,13 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (late) — **MFIV D1 fixed per critique**: major-step walk (100/500-pt),
+  far-wing sync relaxation (contracts>=2, |close-settle|<=12%), Jiang-Tian tail
+  completion, monthly-only CM30_VIX (min_front 3d), SENSEX >16d gates.
+  **D1 NIFTY (n=676): r=0.989, median|diff|=0.21, RMS=0.52, bias −0.26, worst −2.12**
+  (2024 −0.34 / 2025 −0.18 / 2026 −0.28) — passes r/median/bias; NIFTY CM30 coverage
+  92.5%, SENSEX CM14 roll-day coverage 64.1% (target ≥90%) still to fix.
+  2025-05-08 now MFIV 20.02 vs VIX 21.01. Next: SENSEX CM14 coverage.
 - 2026-12-18 (late) — MFIV D1 iteration: found Tier-2/3 fallbacks were applied to
   2024-26 data (thin expiries invented low CM30 on stress days); restricted to
   pre-2021. D1 NIFTY improved r 0.939→0.964, median 0.83→0.60, bias −1.08→−0.76,
