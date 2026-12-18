@@ -49,6 +49,9 @@ def add_regime_features(panel: pd.DataFrame, indices: pd.DataFrame) -> pd.DataFr
 def evaluate_gates(panel: pd.DataFrame) -> dict:
     res = {}
     for sym, g in panel.groupby("symbol"):
+        g = g.copy()
+        if "year" not in g.columns:
+            g["year"] = g["date"].str[:4]
         rows = {}
         for name, fn in {**GATES_SHORT, **GATES_LONG}.items():
             mask = fn(g).fillna(False)
