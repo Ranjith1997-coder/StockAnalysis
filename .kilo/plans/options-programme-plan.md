@@ -203,6 +203,18 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (during session) — Pre-deploy validation + Phase 1 start.
+  **Replay 12-17 recorded signals with the recalibrated policy**: 3 entries
+  (NIFTY +₹368, BANKNIFTY −₹361, SENSEX +₹37; live was 5 entries / −₹224) and
+  zero `stale_quote`/`insufficient_depth` blocks (was 2 entries with 57
+  insufficient_depth before) — the gates now accept the same morning trades
+  that live took. **Archive drill on the real 12-17 capture**: 776 files,
+  445,744 rows, 14.4 MB `.tar.xz`, SHA-256 verified, source removed, restore
+  byte-identical (G0 item 7 exercised). **DAT-1**: `scripts/refdata_snapshot.py`
+  saves the F&O instruments dump (48,461 rows for 2026-12-18) with per-expiry
+  lot sizes; `data/refdata/` git-ignored. **WS3 probe**: `scripts/ws3_probe.py`
+  opens a bare third KiteTicker (no subscriptions) — to be run after close;
+  tests cover accepted/refused paths. DAT-5 EOD warehouse is the next task.
 - 2026-12-18 — **Watchdog enforce acted live** (two WS2 stalls 10:14/10:15,
   reconnects at 10:14:38 and 10:16:09, recovered in 15 s each) and the
   in-session instrument-refresh fix held (only a pre-open refresh at 09:03).

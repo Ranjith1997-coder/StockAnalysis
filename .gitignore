@@ -82,3 +82,5 @@ web/node_modules/
 
 # UI-2 runtime config mirror
 configs/runtime/
+data/refdata/
+data/shadow/
