@@ -49,6 +49,45 @@ def ind_close_url(day: date) -> str:
     return f"{BASE}/content/indices/ind_close_all_{day.strftime('%d%m%Y')}.csv"
 
 
+BSE_BASE = "https://www.bseindia.com/download/Bhavcopy/Derivative"
+BSE_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                   "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+    "Accept": "text/csv,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Referer": "https://www.bseindia.com/markets/MarketInfo/BhavCopy.aspx",
+}
+
+
+def bse_fo_bhavcopy_url(day: date) -> str:
+    """BSE UDIFF derivatives bhavcopy: plain .CSV (NOT .zip) from 2024-07-08."""
+    return f"{BSE_BASE}/BhavCopy_BSE_FO_0_0_0_{day.strftime('%Y%m%d')}_F_0000.CSV"
+
+
+def fetch_bse_url(url: str, timeout: float = 25.0) -> bytes | None:
+    import requests
+
+    try:
+        resp = requests.get(url, headers=BSE_HEADERS, timeout=timeout)
+        if resp.status_code != 200 or not resp.content:
+            logger.debug("[bse] %s -> HTTP %s", url.rsplit("/", 1)[-1], resp.status_code)
+            return None
+        body = resp.content
+        head = body[:400].decode("utf-8-sig", errors="replace").lstrip()
+        if head.startswith("<") or "TckrSymb" not in head:
+            logger.warning("[bse] %s returned HTML/non-bhavcopy payload", url.rsplit("/", 1)[-1])
+            return None
+        return body
+    except Exception as exc:
+        logger.debug("[bse] %s failed: %s", url.rsplit("/", 1)[-1], exc)
+        return None
+
+
+def fetch_bse_fo_bhavcopy_text(day: date, fetch=None) -> str | None:
+    fetch = fetch or fetch_bse_url
+    payload = fetch(bse_fo_bhavcopy_url(day))
+    return payload.decode("utf-8-sig", errors="replace") if payload else None
+
+
 def fetch_url(url: str, timeout: float = 25.0) -> bytes | None:
     """GET a URL; None on 404/network error (logged)."""
     try:

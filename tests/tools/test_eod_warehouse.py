@@ -201,3 +201,27 @@ def test_backfill_participant_oi(tmp_path):
     assert stats["written"] == {"participant_oi": 1}
     df = load_dataset("participant_oi", tmp_path)
     assert len(df) == 5 and "option_index_call_long" in df.columns
+
+
+def test_bse_source_url_is_plain_csv_and_parser_keeps_sensex():
+    from datetime import date
+    from tools.eod_warehouse.parsers import parse_fo_bhavcopy
+    from tools.eod_warehouse.sources import bse_fo_bhavcopy_url
+
+    url = bse_fo_bhavcopy_url(date(2026, 12, 17))
+    assert url.endswith("BhavCopy_BSE_FO_0_0_0_20261217_F_0000.CSV") and ".zip" not in url
+    row = UDIFF.splitlines()[1].replace(",NIFTY,", ",SENSEX,").replace(",NSE,", ",BSE,", 1)
+    df = parse_fo_bhavcopy("\n".join([UDIFF.splitlines()[0], row]))
+    assert list(df["symbol"]) == ["SENSEX"]
+
+
+def test_backfill_bse_options_writes_sensex_only(tmp_path):
+    from tools.eod_warehouse.store import load_dataset
+    header = UDIFF.splitlines()[0]
+    sensex_row = UDIFF.splitlines()[1].replace(",NIFTY,", ",SENSEX,").replace(",NSE,", ",BSE,", 1)
+    payload = (header + "\n" + sensex_row + "\n").encode()
+    stats = backfill("2024-07-08", "2024-07-08", datasets=("options_bse",), root=tmp_path,
+                     fetch_bse=lambda url: payload if "20240708" in url else None, pause=0.0)
+    assert stats["written"] == {"options_bse": 1}
+    df = load_dataset("options_bse", tmp_path)
+    assert len(df) == 1 and df.iloc[0]["symbol"] == "SENSEX"

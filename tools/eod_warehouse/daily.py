@@ -32,7 +32,7 @@ SECTOR_DATASET = "sector_indices"
 def main(argv: list[str] | None = None) -> int:
     today = date.today()
     stats = backfill(today - timedelta(days=2), today,
-                     datasets=("options", "indices", "participant_oi"), pause=0.2)
+                     datasets=("options", "indices", "participant_oi", "options_bse"), pause=0.2)
     print(stats)
     return 0
 
