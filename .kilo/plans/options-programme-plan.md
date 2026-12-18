@@ -203,6 +203,13 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (night) — **Critique follow-up round 2**: BSE SENSEX UDIFF ingestion
+  (`options_bse`, plain `.CSV` URL + headers; 2024-07-08..2026-12-18 backfill in
+  progress; 2025-08-27 parse warning to refetch) and **SENSEX daily OHLC** from
+  `^BSESN` merged into `indices` (611 days; corr 1.000, median abs diff 0.0 vs
+  bhavcopy underlying). Participant OI 2019-2026 complete (1,965 days). Legacy NSE
+  2019-2023 complete (1,230 more days). Next: STT PDF/charges schedule, legacy lot
+  ladder, MFIV + D1-D4 diagnostics.
 - 2026-12-18 (late) — **Critique follow-up round 1**: legacy NSE bhavcopy URL fixed
   (`foDDMMMYYYYbhav.csv.zip`; OPTION_TYP column) and validated on 2019/2021 files —
   **2019–2023 backfill running** (~284/1260 legacy days at time of writing; warehouse
