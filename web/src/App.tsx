@@ -44,18 +44,6 @@ function todayIst(): string {
   return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
 }
 
-function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = useState(() => typeof window !== 'undefined' ? window.matchMedia(query).matches : false)
-  useEffect(() => {
-    const mq = window.matchMedia(query)
-    const onChange = () => setMatches(mq.matches)
-    onChange()
-    mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
-  }, [query])
-  return matches
-}
-
 function dqTone(dq: string): string {
   if (dq === 'OK') return 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
   if (dq === 'DEGRADED') return 'bg-amber-500/15 text-amber-300 ring-amber-500/30'
@@ -1983,12 +1971,24 @@ function StockDetailPanel({ detail, symbol, kind, loading, onClose, onMarkRead, 
     [alerts],
   )
   const trades = (detail?.trades as Json[] | undefined) ?? []
+  const latestParsed = useMemo(
+    () => (orderedAlerts.length > 0 ? parseAlertContent(orderedAlerts[0]) : null),
+    [orderedAlerts],
+  )
   const scores = useMemo(
     () => series.map((p: Json) => Number(p.score)).filter((v: number) => Number.isFinite(v)),
     [series],
   )
   const latestScore = scores.length > 0 ? scores[scores.length - 1] : null
   const latestDelta = scores.length > 1 ? latestScore! - scores[scores.length - 2] : null
+  const latestDirection = latestParsed?.direction || (orderedAlerts[0]?.direction ? String(orderedAlerts[0].direction).toUpperCase() : null)
+  const latestConviction = latestParsed?.convictionPct ?? null
+  const latestPriority = latestParsed?.priority || (orderedAlerts[0]?.priority ? String(orderedAlerts[0].priority) : null)
+  const directionTone = latestDirection === 'BULLISH'
+    ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
+    : latestDirection === 'BEARISH'
+      ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+      : 'bg-slate-600/20 text-slate-300 ring-slate-600/40'
   const scoreOption = useMemo(() => ({
     backgroundColor: 'transparent', tooltip: { trigger: 'axis' },
     grid: { left: 42, right: 12, top: 20, bottom: 26 },
@@ -2059,7 +2059,7 @@ function StockDetailPanel({ detail, symbol, kind, loading, onClose, onMarkRead, 
         </div>
       </div>
 
-      <div className="mb-3 grid grid-cols-3 gap-2 text-xs">
+      <div className="mb-3 grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded border border-slate-800 bg-slate-950/50 p-2">
           <div className="text-[10px] uppercase tracking-wide text-slate-500">Latest score</div>
           <div className="mt-0.5 font-mono text-sm text-slate-100">
@@ -2072,18 +2072,38 @@ function StockDetailPanel({ detail, symbol, kind, loading, onClose, onMarkRead, 
           </div>
         </div>
         <div className="rounded border border-slate-800 bg-slate-950/50 p-2">
+          <div className="text-[10px] uppercase tracking-wide text-slate-500">Direction</div>
+          <div className="mt-0.5 flex items-center gap-2">
+            {latestDirection && <Pill className={directionTone}>{latestDirection}</Pill>}
+            {latestConviction !== null && <span className="font-mono text-sm text-slate-100">{fmtNum(latestConviction, 1)}%</span>}
+          </div>
+          {latestConviction !== null && (
+            <div className="mt-1 h-1.5 w-full overflow-hidden rounded bg-slate-800">
+              <div className={latestDirection === 'BULLISH' ? 'h-1.5 rounded bg-emerald-500' : latestDirection === 'BEARISH' ? 'h-1.5 rounded bg-rose-500' : 'h-1.5 rounded bg-slate-400'}
+                style={{ width: `${Math.max(0, Math.min(100, latestConviction))}%` }} />
+            </div>
+          )}
+        </div>
+        <div className="rounded border border-slate-800 bg-slate-950/50 p-2">
           <div className="text-[10px] uppercase tracking-wide text-slate-500">Alerts</div>
           <div className="mt-0.5 font-mono text-sm text-slate-100">{Number(detail.count ?? alerts.length)}</div>
         </div>
         <div className="rounded border border-slate-800 bg-slate-950/50 p-2">
-          <div className="text-[10px] uppercase tracking-wide text-slate-500">Trades</div>
+          <div className="text-[10px] uppercase tracking-wide text-slate-500">Paper trades</div>
           <div className="mt-0.5 font-mono text-sm text-slate-100">{trades.length}</div>
+        </div>
+        <div className="rounded border border-slate-800 bg-slate-950/50 p-2">
+          <div className="text-[10px] uppercase tracking-wide text-slate-500">Latest alert</div>
+          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+            {latestPriority && <Pill className={alertPriorityClass(latestPriority)}>{latestPriority}</Pill>}
+            <span className="font-mono text-slate-300">{orderedAlerts[0]?.ts ? fmtTimeIst(orderedAlerts[0].ts) : '—'}</span>
+          </div>
         </div>
       </div>
 
       <div className="mb-3">
         {series.length > 0
-          ? <EChart option={scoreOption} height={170} />
+          ? <EChart option={scoreOption} height={190} />
           : <div className="text-xs text-slate-500">No analysis score series captured for this stock/date.</div>}
       </div>
 
@@ -2150,7 +2170,7 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
   const [selectedSymbol, setSelectedSymbol] = useState('')
   const [stockLoading, setStockLoading] = useState(false)
   const openReqRef = useRef(0)
-  const isDesktop = useMediaQuery('(min-width: 1280px)')
+  const detailRef = useRef<HTMLDivElement | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [info, setInfo] = useState<string | null>(null)
   const [prefs, setPrefs] = useState<Json | null>(null)
@@ -2206,6 +2226,13 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
     setStockLoading(false)
   }, [])
 
+  const scrollToDetail = useCallback(() => {
+    const el = detailRef.current
+    if (!el) return
+    const reduce = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    el.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+  }, [])
+
   useEffect(() => { void load(); void loadSession() }, [load, loadSession])
   useEffect(() => { void loadPrefs() }, [loadPrefs])
   useEffect(() => { closeStock() }, [date, kind, view, isPrimary, closeStock])
@@ -2215,18 +2242,11 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
     const t = window.setInterval(() => { void load() }, 15000)
     return () => window.clearInterval(t)
   }, [load])
-  const drawerOpen = !isDesktop && Boolean(selectedSymbol) && isPrimary && view === 'stocks'
   useEffect(() => {
-    if (!drawerOpen) return
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') closeStock() }
-    window.addEventListener('keydown', onKey)
-    return () => {
-      document.body.style.overflow = previous
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [drawerOpen, closeStock])
+    if (!selectedSymbol) return
+    const raf = window.requestAnimationFrame(() => scrollToDetail())
+    return () => window.cancelAnimationFrame(raf)
+  }, [selectedSymbol, scrollToDetail])
 
   function chooseKind(next: string) {
     setKind(next)
@@ -2275,6 +2295,12 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
       const d = await api<Json>(`/api/v1/alerts/stock/${encodeURIComponent(sym)}?date=${encodeURIComponent(date)}${kind ? `&kind=${encodeURIComponent(kind)}` : ''}`)
       if (req !== openReqRef.current) return
       setStockDetail(d)
+      const latestAlert = [...((d.alerts as Json[] | undefined) ?? [])]
+        .sort((x: Json, y: Json) => String(y.ts || '').localeCompare(String(x.ts || '')))[0]
+      if (latestAlert) {
+        const latestId = Number(latestAlert.id)
+        setExpandedIds((prev) => (prev[latestId] === undefined ? { ...prev, [latestId]: true } : prev))
+      }
     } catch (err) {
       if (req !== openReqRef.current) return
       if (err instanceof ApiError && err.status === 401) onAuthFail()
@@ -2398,86 +2424,68 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
       </Card>
 
       {isPrimary && view === 'stocks' && (
-        <div className="grid gap-4 xl:grid-cols-12 xl:items-start">
-          <div className="xl:col-span-8">
-            <Card title={`Stocks alerted · ${kind} · ${date} (${filteredGroups.length})`}>
-              {filteredGroups.length === 0 ? <div className="text-sm text-slate-500">No {kind} alerts for this date.</div> : (
-                <div className="grid gap-3 md:grid-cols-2">
-                  {filteredGroups.map((g: Json) => {
-                    const series = (g.score_series as Json[] | undefined) ?? []
-                    const scores = series.map((p: Json) => Number(p.score)).filter((v: number) => Number.isFinite(v))
-                    const delta = g.score_delta
-                    const active = selectedSymbol === String(g.symbol)
-                    return (
-                      <button key={String(g.symbol)}
-                        onClick={() => { if (active) closeStock(); else void openStock(String(g.symbol)) }}
-                        aria-pressed={active}
-                        className={`rounded border p-3 text-left transition-colors ${active
-                          ? 'border-sky-500/60 bg-slate-900 ring-1 ring-sky-500/30'
-                          : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'}`}>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-2 text-base font-semibold text-slate-100">
-                            {String(g.symbol)}
-                            {Number(g.unread) > 0 && <span className="h-2 w-2 rounded-full bg-sky-400" />}
-                          </span>
-                          <span className="flex items-center gap-1 text-xs">
-                            <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">{String(g.count)} alerts</Pill>
-                            <Pill className={alertPriorityClass(String(g.highest_priority || 'LOW'))}>{String(g.highest_priority || '—')}</Pill>
-                          </span>
-                        </div>
-                        <div className="mt-1 flex items-center justify-between text-xs text-slate-400">
-                          <span>latest score <b className="text-slate-100">{fmtNum(g.latest_score, 1)}</b>
-                            {delta !== null && delta !== undefined && (
-                              <span className={Number(delta) >= 0 ? ' ml-1 text-emerald-400' : ' ml-1 text-rose-400'}>
-                                {Number(delta) >= 0 ? '▲' : '▼'} {fmtNum(Math.abs(Number(delta)), 1)}
-                              </span>
-                            )}
-                          </span>
-                          <span className="font-mono">{fmtTimeIst(g.last_ts).slice(0, 5)}</span>
-                        </div>
-                        <div className="mt-1"><Sparkline points={scores} /></div>
-                        <div className="mt-1 flex flex-wrap gap-1">
-                          {((g.setups as string[] | undefined) ?? []).map((sv) => (
-                            <span key={sv} className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300">{sv}</span>
-                          ))}
-                        </div>
-                        <div className="mt-1 truncate text-xs text-slate-400">{String(g.latest_title || '')}</div>
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
-            </Card>
-          </div>
-          <aside className="hidden xl:col-span-4 xl:block">
-            <div className="sticky top-24 max-h-[calc(100vh-7rem)] overflow-y-auto rounded-lg border border-slate-800 bg-slate-900/60 p-4">
-              {!selectedSymbol ? (
-                <div>
-                  <div className="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-400">Stock detail</div>
-                  <div className="text-sm text-slate-500">Select a stock to see its score timeline, alerts and paper trades.</div>
-                </div>
-              ) : (
+        <div className="space-y-4">
+          {selectedSymbol && (
+            <div ref={detailRef} className="scroll-mt-24">
+              <section role="region" aria-label={`${selectedSymbol} alert details`}
+                className="rounded-lg border border-slate-800 bg-slate-900/60 p-4">
                 <StockDetailPanel key={selectedSymbol} detail={stockDetail} symbol={selectedSymbol} kind={kind}
                   loading={stockLoading} onClose={closeStock} onMarkRead={markRead} onNavigate={onNavigate}
                   expandedIds={expandedIds}
                   onToggle={(id) => setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))} />
-              )}
+              </section>
             </div>
-          </aside>
-        </div>
-      )}
+          )}
 
-      {drawerOpen && (
-        <div className="fixed inset-0 z-40 xl:hidden" role="dialog" aria-modal="true" aria-label="Stock alert details">
-          <div className="absolute inset-0 bg-slate-950/75" onClick={closeStock} />
-          <div className="absolute inset-y-0 right-0 flex w-full max-w-md flex-col border-l border-slate-800 bg-slate-900 shadow-2xl">
-            <div className="flex-1 overflow-y-auto p-4">
-              <StockDetailPanel key={selectedSymbol} detail={stockDetail} symbol={selectedSymbol} kind={kind}
-                loading={stockLoading} onClose={closeStock} onMarkRead={markRead} onNavigate={onNavigate}
-                expandedIds={expandedIds}
-                onToggle={(id) => setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))} />
-            </div>
-          </div>
+          <Card title={`Stocks alerted · ${kind} · ${date} (${filteredGroups.length})`}>
+            {filteredGroups.length === 0 ? <div className="text-sm text-slate-500">No {kind} alerts for this date.</div> : (
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                {filteredGroups.map((g: Json) => {
+                  const series = (g.score_series as Json[] | undefined) ?? []
+                  const scores = series.map((p: Json) => Number(p.score)).filter((v: number) => Number.isFinite(v))
+                  const delta = g.score_delta
+                  const active = selectedSymbol === String(g.symbol)
+                  return (
+                    <button key={String(g.symbol)}
+                      onClick={() => { if (active) scrollToDetail(); else void openStock(String(g.symbol)) }}
+                      aria-pressed={active}
+                      className={`rounded border p-3 text-left transition-colors ${active
+                        ? 'border-sky-500/60 bg-slate-900 ring-1 ring-sky-500/30'
+                        : 'border-slate-800 bg-slate-950/50 hover:border-slate-600'}`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-2 text-base font-semibold text-slate-100">
+                          {String(g.symbol)}
+                          {Number(g.unread) > 0 && <span className="h-2 w-2 rounded-full bg-sky-400" />}
+                          {active && <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-normal text-sky-300">Viewing above</span>}
+                        </span>
+                        <span className="flex items-center gap-1 text-xs">
+                          <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">{String(g.count)} alerts</Pill>
+                          <Pill className={alertPriorityClass(String(g.highest_priority || 'LOW'))}>{String(g.highest_priority || '—')}</Pill>
+                        </span>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-xs text-slate-400">
+                        <span>latest score <b className="text-slate-100">{fmtNum(g.latest_score, 1)}</b>
+                          {delta !== null && delta !== undefined && (
+                            <span className={Number(delta) >= 0 ? ' ml-1 text-emerald-400' : ' ml-1 text-rose-400'}>
+                              {Number(delta) >= 0 ? '▲' : '▼'} {fmtNum(Math.abs(Number(delta)), 1)}
+                            </span>
+                          )}
+                        </span>
+                        <span className="font-mono">{fmtTimeIst(g.last_ts).slice(0, 5)}</span>
+                      </div>
+                      <div className="mt-1"><Sparkline points={scores} /></div>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {((g.setups as string[] | undefined) ?? []).map((sv) => (
+                          <span key={sv} className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300">{sv}</span>
+                        ))}
+                      </div>
+                      <div className="mt-1 truncate text-xs text-slate-400">{String(g.latest_title || '')}</div>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </Card>
         </div>
       )}
 
