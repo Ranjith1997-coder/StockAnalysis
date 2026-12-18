@@ -50,10 +50,27 @@ hypotheses:
       Overlapping 21-day outcomes, 68 days, one index, multiple gates; no costs or structure test.
     decision: "no trade. Candidate NIFTY SH2 goes to H-004 validation (non-overlap, bootstrap, costs, structures)."
 
+  - id: H-004
+    date: 2026-12-18
+    title: "NIFTY SH2 structure validation (non-overlapping iron condor, costs, 1R)"
+    data: "DAT-5 EOD warehouse; panel 2025-01-07..2026-11-18; NIFTY option settlements"
+    rule: >-
+      Signal vrp_z>0 & ret20>=0; non-overlapping entries >=21 sessions apart; nearest expiry
+      30..45 days; iron condor short ±1.0σ, wings ±1.25σ (amended from 1.5σ before any P&L:
+      ±1.5σ max loss ~₹20.6k/lot > 1.25R made every trade unfundable); 0.5% slippage per
+      leg/side + statutory costs; 1R=₹10,000 (≤1.25R single lot allowed); exit after 21 sessions.
+      Baseline: same structure every 21 sessions unconditionally.
+    trials: 2 (wing 1.5σ feasibility check; 1.25σ test)
+    result: >-
+      PROMISING BUT NOT PROMOTABLE (n too small). SH2: 5 trades (2025: 2, 2026: 3), 80% win,
+      mean +₹3,134 / +0.31R, pooled 90% bootstrap CI [+₹913, +₹4,974]; 2026 CI [-₹343, +₹4,495]
+      includes 0. Baseline ALL: 7 trades, mean −₹8,023 / −0.80R.
+    decision: "No paper. Freeze rule and collect forward shadow rows (EOD shadow ledger) until >=30 trades/CI>0; then re-evaluate."
+
 planned:
-  - id: H-004 (draft)
-    title: "NIFTY SH2 (vrp_z>0 & 20-day return >= 0) structure-level validation"
+  - id: H-005 (draft)
+    title: "Surface/skew and event-variance features from EOD multi-expiry options"
     design: >-
-      Non-overlapping monthly cohorts (one entry per month/expiry cycle), day-block bootstrap CI,
-      defined-risk iron condor/credit spread P&L with statutory costs and 1R sizing, 2024-25 design
-      vs 2026 validation; kill unless CI lower bound > 0 after 2x costs; then shadow only.
+      SVI/smile metrics (RR25, BF25, skew slope) from EOD chains; event calendar (RBI, Budget,
+      FOMC, CPI) variance term-structure extraction; test as gates for H-002/H-003 signals and
+      as standalone S-F/S-D hypotheses; pre-register before testing.

@@ -203,6 +203,14 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (night) — **H-004 structure validation of NIFTY SH2**: `tools/research/sh2_structure.py`
+  (non-overlapping iron condor ±1σ/±1.25σ, nearest 30–45d expiry, 0.5% slippage per leg/side
+  + statutory costs, 1R sizing, 21-session exit) + report `docs/research/2026-12-18-sh2-structure-test.md`.
+  First run with ±1.5σ wings produced 0 fundable trades (max loss ~₹20.6k/lot > 1.25R) — amended to
+  ±1.25σ before P&L. Result: SH2 5 trades (2025: 2, 2026: 3), 80% win, mean +₹3,134 / +0.31R,
+  pooled 90% CI [+₹913, +₹4,974]; 2026 CI includes 0; baseline ALL 7 trades −₹8,023 / −0.80R.
+  Not promotable (n too small): rule frozen for a forward EOD shadow ledger (≥30 trades).
+  H-005 draft: SVI skew (RR25/BF25) and event-variance features from EOD multi-expiry chains.
 - 2026-12-18 (night) — **H-003 two-sided regime gates (rejected / one candidate)**: script
   `tools/research/vrp_regime.py`, report `docs/research/2026-12-18-vrp-validation-v3.md`.
   BANKNIFTY: all short gates negative in 2026 (-3.3 to -6.0 pt); long gates inconsistent.
