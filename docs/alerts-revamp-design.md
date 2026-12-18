@@ -1,6 +1,8 @@
 # Alerting & Day-Info revamp — design
 
-Status: **R1–R4 implemented (2026-12-17)** · Builds on the live alert hub
+> **Status 2026-12-18 — superseded in part.** Dashboard renders from structured `payload_json` v2 (`factors`, `setup_data`, `text_lines` for free-form kinds); raw `body_text` is no longer stored or displayed. Legacy-text parser and raw-message toggles removed. Telegram is ops-only to the single Stock Notification Channel — no alert/signal/positional notifications go to Telegram. Dashboard Intraday/Positional tabs remain.
+
+Status (historical): **R1–R4 implemented (2026-12-17)** · Builds on the live alert hub
 (`docs/alerts-design.md`) and UI-1/UI-2 dashboard.
 
 ---

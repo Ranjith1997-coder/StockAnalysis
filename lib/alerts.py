@@ -509,7 +509,7 @@ def set_preferences(db_path: str | Path, updates: dict) -> dict:
     return get_preferences(db_path)
 
 
-def _row_to_item(row: sqlite3.Row, *, include_html: bool = False) -> dict:
+def _row_to_item(row: sqlite3.Row) -> dict:
     def _json(raw):
         if not raw:
             return None
@@ -539,8 +539,6 @@ def _row_to_item(row: sqlite3.Row, *, include_html: bool = False) -> dict:
         "setup": row["setup"],
         "direction": row["direction"],
     }
-    if include_html:
-        item["body_html"] = row["body_html"]
     return item
 
 

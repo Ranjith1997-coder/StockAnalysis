@@ -2000,8 +2000,8 @@ function AlertItemCard({ a, onMarkRead, onNavigate, expanded, onToggle }: {
 }) {
   const parsed = useMemo(() => parseAlertContent(a), [a])
   const setup = parsed.setupCard
-  const bodyText = String(a.body_text || '')
-  const long = bodyText.split('\n').length > 6 || bodyText.length > 420
+  const fallbackBody = parsed.cleanedLines.join('\n')
+  const long = fallbackBody.split('\n').length > 6 || fallbackBody.length > 420
   const effectivePriority = parsed.priority || String(a.priority || 'MEDIUM')
   const dir = parsed.direction || (a.direction ? String(a.direction).toUpperCase() : null)
   const conviction = parsed.convictionPct
@@ -2017,9 +2017,6 @@ function AlertItemCard({ a, onMarkRead, onNavigate, expanded, onToggle }: {
     : dir === 'BEARISH'
       ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
       : 'bg-slate-600/20 text-slate-300 ring-slate-600/40'
-  const fallbackBody = parsed.cleanedLines.length > 0
-    ? parsed.cleanedLines.join('\n')
-    : (bodyText.trim() !== String(a.title || '').trim() ? bodyText : '')
   return (
     <div className={`rounded border bg-slate-900/70 p-3 ${alertBorderClass(effectivePriority, Boolean(a.read))}`}>
       <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
@@ -2087,13 +2084,6 @@ function AlertItemCard({ a, onMarkRead, onNavigate, expanded, onToggle }: {
             </div>
           )}
         </>
-      )}
-
-      {expanded && bodyText && (
-        <details className="mt-2 text-xs">
-          <summary className="cursor-pointer select-none text-[11px] text-slate-500 hover:text-slate-300">Raw message</summary>
-          <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap rounded bg-slate-950/60 p-2 text-[11px] text-slate-400">{bodyText}</pre>
-        </details>
       )}
 
       <div className="mt-2 flex flex-wrap gap-2 text-xs">
@@ -2834,13 +2824,6 @@ function signalSetupCard(it: Json): AlertSetup | null {
   const keys = Object.keys(setups)
   if (keys.length === 0) return null
   const setupKey = keys.find((k) => ['RANGE_BOUND_SETUP', 'GAMMA_TRAP', 'SKEW_FADE_SETUP'].includes(k)) || keys[0]
-  const message = String(it.message_text || '')
-  if (message) {
-    const parsed = parseAlertContent({
-      symbol: it.symbol, title: message.split('\n')[0] || '', body_text: message, setup: setupKey,
-    })
-    if (parsed.setupCard) return parsed.setupCard
-  }
   return setupFromSignalObject(setupKey, setups[setupKey])
 }
 
@@ -2945,12 +2928,6 @@ function SignalCard({ it }: { it: Json }) {
           )}
           {shadow.priority && <Pill className={alertPriorityClass(String(shadow.priority))}>{String(shadow.priority)}</Pill>}
         </div>
-      )}
-      {it.message_text && !setupCard && (
-        <details className="mt-2 text-xs text-slate-400">
-          <summary className="cursor-pointer">Raw analysis message</summary>
-          <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap rounded bg-slate-950 p-2 text-[11px] text-slate-400">{String(it.message_text)}</pre>
-        </details>
       )}
       {breakdownCount > 0 && (
         <div className="mt-1 text-[11px] text-slate-500">{breakdownCount} scored contributors · factors shown above sorted by weight</div>

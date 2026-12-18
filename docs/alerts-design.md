@@ -1,6 +1,8 @@
 # Dashboard alerts with selective Telegram escalation — complete design
 
-Status: **AL-1 + AL-2 active: dashboard inbox for all alerts; Telegram escalation for system CRITICAL/HIGH + action_required only (`ALERT_TELEGRAM_MODE=critical`)** · 2026-12-17 · Goal: every alert (intraday,
+> **Status 2026-12-18 — superseded in part.** Alerts persist **structured `payload_json` v2 only** (`lib/alert_payload.py`); `alerts.db` no longer stores rendered `body_text`/`body_html` (legacy values cleared; columns scheduled for drop). Telegram is **ops-only** (`system` CRITICAL/HIGH + ops action_required) to the single **Stock Notification Channel** via `TELEGRAM_OPS_TOKEN/CHAT_ID`; trading/signal/positional/paper/session alerts are dashboard-only. Dashboard Intraday/Positional tabs remain active. Sections below describing text storage, `ALERT_TELEGRAM_MODE=critical`, per-alert Telegram pills/preferences, and legacy intraday/positional/live-options bots are historical context — see `docs/operations-runbook.md`.
+
+Status (historical): **AL-1 + AL-2: dashboard inbox for all alerts; Telegram escalation for system CRITICAL/HIGH + action_required only (`ALERT_TELEGRAM_MODE=critical`)** · 2026-12-17 · Goal: every alert (intraday,
 positional, live-options, paper) is stored and presented in the dashboard;
 **Telegram is reserved for outages and action-required events** (crash,
 service down, watchdog/feed failure, data-quality HALT, resource/auth failures,
