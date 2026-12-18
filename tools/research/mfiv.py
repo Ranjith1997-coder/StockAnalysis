@@ -27,6 +27,8 @@ CM_TARGETS = ((7, 3.0), (14, 5.0), (30, 8.0))   # (target days, min front DTE)
 
 
 def _min_gates(dte_cal: float, tier: int) -> tuple[int, int]:
+    if tier == 0:
+        return 1, 1
     if tier >= 2:
         return 3, 20
     if dte_cal <= 10:
@@ -62,6 +64,8 @@ def compute_mfiv_slice(df_exp: pd.DataFrame, spot: float, T_years: float,
         s = piv[("settle", side)].fillna(0.0).values.astype(float)
         v = piv[("volume", side)].fillna(0.0).values.astype(float)
         oi = piv[("oi_contracts", side)].fillna(0.0).values.astype(float)
+        if tier == 0:
+            return (c > 0.05) & (v >= 1)
         stale_cut = 0.15 if tier >= 2 else 0.20
         stale = (v < 25) & (s > 0) & (np.abs(c - s) / np.maximum(s, 1.0) > stale_cut)
         return (c > 0.05) & (v >= min_vol) & (oi >= min_oi) & (~stale)
@@ -222,7 +226,8 @@ def build_mfiv_history(options: pd.DataFrame, indices: pd.DataFrame | None = Non
                 continue
             same_fut = fut.get((day, sym, expiry))
             res = None
-            for tier in (1, 2, 3):
+            tiers = (1,) if day >= "2021-01-01" else (1, 2, 3)
+            for tier in tiers:
                 res = compute_mfiv_slice(g, spot, dte / 365.0, same_exp_fut=float(same_fut) if same_fut else None, tier=tier)
                 if res.get("valid"):
                     tier_used[expiry] = tier

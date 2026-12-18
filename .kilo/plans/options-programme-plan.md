@@ -203,6 +203,12 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (late) — MFIV D1 iteration: found Tier-2/3 fallbacks were applied to
+  2024-26 data (thin expiries invented low CM30 on stress days); restricted to
+  pre-2021. D1 NIFTY improved r 0.939→0.964, median 0.83→0.60, bias −1.08→−0.76,
+  worst −7.1→−6.1; 2025 r 0.976 bias −0.55, 2026 r 0.962 bias −1.14. Still short
+  of targets; SENSEX CM30 coverage now 3% (needs expiry-bracketing analysis).
+  Next: stress-day truncation / CLOSE-vs-mid; may ask critic for MFIV under CLOSE.
 - 2026-12-18 (late) — **MFIV engine + D1 diagnostic**: `tools/research/mfiv.py`
   (Tier 1–3 gates, parity forward w/ future cross-check, K0 strip, CM7/14/30)
   built; 731 days MFIV history saved (`derived/eod_mfiv_history.parquet`;
