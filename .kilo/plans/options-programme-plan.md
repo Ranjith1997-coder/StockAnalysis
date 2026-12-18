@@ -203,6 +203,14 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (late) — **H-002 built and rejected**: OHLC Garman-Klass + overnight variance,
+  log-HAR and HAR-X (implied variance regressor) walk-forward forecasts; regime gates
+  (iv_pct<0.8, CM60>CM30 contango, combinations). Caught and fixed a methodology bug:
+  GK intraday-only excludes overnight jumps (first version showed spurious +2–5 pt edge);
+  with overnight included: HAR-log QLIKE 0.295/0.293 vs MA21 0.380/0.310 (DM p 0.23/0.79),
+  IC 0.21/0.04, z>0 gate 2025 +3.86/+1.38 pt → 2026 −0.18/−4.18 pt. No gate was positive in
+  2026 on both indices. Report `docs/research/2026-12-18-vrp-validation-v2.md`; registry
+  updated (H-002 killed, H-003 draft: two-sided vol regime using VIX pct, rv5/rv21, 20d return).
 - 2026-12-18 (night) — **Research H-001 built and rejected**: `tools/research/eod_iv.py`
   (parity forward, Black-76 ATM IV, CM 7/14/30/60; 731 days → medians NIFTY 13.54 /
   BANKNIFTY 15.47), `vol_forecast.py` (HAR-RV walk-forward, QLIKE/DM), `vrp_study.py`

@@ -113,3 +113,110 @@ def evaluate_har(panel: pd.DataFrame, horizon: int = 21) -> dict:
         "dm_har_vs_rw": dm_rw,
         "dm_har_vs_ma21": dm_ma,
     }
+
+
+# ── H-002 additions: OHLC range-based variance and log-HAR / HAR-X ────────────
+
+def realised_variance_ohlc(indices: pd.DataFrame, symbol: str) -> pd.DataFrame:
+    """Daily variance proxies from OHLC: close-close and Garman-Klass (x252)."""
+    g = indices[indices["symbol"] == symbol].sort_values("date").copy()
+    for col in ("open", "high", "low", "close"):
+        g[col] = pd.to_numeric(g[col], errors="coerce")
+    g = g[g[["open", "high", "low", "close"]].notna().all(axis=1)]
+    g = g[(g["close"] > 0) & (g["open"] > 0) & (g["high"] > 0) & (g["low"] > 0)]
+    g["log_ret"] = np.log(g["close"]).diff()
+    g["rv_cc"] = g["log_ret"] ** 2 * TRADING_DAYS
+    hl = np.log(g["high"] / g["low"])
+    co = np.log(g["close"] / g["open"])
+    gk_intraday = (0.5 * hl ** 2 - (2.0 * math.log(2.0) - 1.0) * co ** 2).clip(lower=0.0)
+    # GK is open-to-close only; IV prices total (intraday + overnight) variance.
+    # Add the overnight return variance so the proxy covers the full day.
+    overnight = np.log(g["open"] / g["close"].shift(1))
+    rv_on = overnight ** 2
+    g["rv_gk_intraday"] = gk_intraday * TRADING_DAYS
+    g["rv_overnight"] = rv_on * TRADING_DAYS
+    g["rv_gk"] = (gk_intraday + rv_on) * TRADING_DAYS
+    return g[["date", "symbol", "open", "high", "low", "close", "log_ret",
+              "rv_cc", "rv_gk_intraday", "rv_overnight", "rv_gk"]].reset_index(drop=True)
+
+
+def har_log_walk_forward(rv: pd.Series, horizon: int = 21, extra: pd.Series | None = None,
+                         min_train: int = 250, refit_every: int = 21) -> pd.Series:
+    """Log-HAR(-X) walk-forward forecast of mean variance over next h days.
+
+    Regresses log(mean future RV) on log daily/weekly/monthly RV and optional
+    extra regressors (e.g. log implied variance); applies Duan smearing for the
+    log-to-level bias. Predictions at t use rows whose target is known by t.
+    """
+    rv = pd.Series(rv, dtype=float).reset_index(drop=True)
+    logrv = np.log(np.maximum(rv.to_numpy(dtype=float), 1e-10))
+    feat = [
+        pd.Series(logrv),
+        pd.Series(logrv).rolling(5).mean(),
+        pd.Series(logrv).rolling(22).mean(),
+    ]
+    if extra is not None:
+        ex = pd.Series(np.asarray(extra, dtype=float)).reset_index(drop=True)
+        feat.append(np.log(np.maximum(ex, 1e-10)))
+    X = np.column_stack([np.ones(len(rv))] + [f.to_numpy(dtype=float) for f in feat])
+    target = np.log(np.maximum(rv.rolling(horizon).mean().shift(-horizon).to_numpy(dtype=float), 1e-10))
+    feat_ok = np.isfinite(X).all(axis=1)
+    n = len(rv)
+    pred = np.full(n, np.nan)
+    beta = None
+    smear = 1.0
+    next_refit = min_train
+    for t in range(min_train, n):
+        if not feat_ok[t]:
+            continue
+        if beta is None or t >= next_refit:
+            rows = [j for j in range(22, t - horizon + 1)
+                    if feat_ok[j] and np.isfinite(target[j])]
+            if len(rows) < 100:
+                continue
+            A = X[rows]
+            y = target[rows]
+            beta, *_ = np.linalg.lstsq(A, y, rcond=None)
+            resid = y - A @ beta
+            smear = float(np.mean(np.exp(resid)))
+            next_refit = t + refit_every
+        pred[t] = max(float(np.exp(X[t] @ beta) * smear), 1e-8)
+    return pd.Series(pred, index=rv.index)
+
+
+def har_log_panel(indices: pd.DataFrame, symbol: str, horizon: int = 21,
+                  iv_by_date: pd.Series | None = None) -> pd.DataFrame:
+    """OHLC-based HAR-log and HAR-X panels (extra regressor = implied variance)."""
+    base = realised_variance_ohlc(indices, symbol)
+    rv = base["rv_gk"]
+    out = base[["date", "symbol", "rv_cc", "rv_gk"]].copy()
+    out[f"target_var_h{horizon}"] = rv.rolling(horizon).mean().shift(-horizon).to_numpy()
+    out[f"forecast_har_log_h{horizon}"] = har_log_walk_forward(rv, horizon=horizon).to_numpy()
+    out["bench_rw"] = rv.to_numpy()
+    out["bench_ma21"] = rv.rolling(22).mean().to_numpy()
+    if iv_by_date is not None:
+        iv = pd.Series(iv_by_date.reindex(base["date"]).to_numpy(dtype=float))
+        out["iv"] = iv.to_numpy()
+        out[f"forecast_harx_h{horizon}"] = har_log_walk_forward(
+            rv, horizon=horizon, extra=iv ** 2).to_numpy()
+    return out
+
+
+def qlike_compare(panel: pd.DataFrame, target_col: str, forecast_cols: list[str]) -> dict:
+    """QLIKE and DM tests of each forecast column against bench_ma21 / bench_rw."""
+    df = panel[[target_col] + forecast_cols + ["bench_ma21", "bench_rw"]].dropna()
+    if df.empty:
+        return {"n": 0}
+    res = {"n": int(len(df))}
+    l_ma = qlike(df[target_col], df["bench_ma21"])
+    l_rw = qlike(df[target_col], df["bench_rw"])
+    res["qlike_ma21"] = float(l_ma.mean())
+    res["qlike_rw"] = float(l_rw.mean())
+    for col in forecast_cols:
+        lf = qlike(df[target_col], df[col])
+        res[col] = {
+            "qlike": float(lf.mean()),
+            "dm_vs_ma21": diebold_mariano(lf, l_ma),
+            "dm_vs_rw": diebold_mariano(lf, l_rw),
+        }
+    return res

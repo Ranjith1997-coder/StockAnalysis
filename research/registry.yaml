@@ -18,10 +18,28 @@ hypotheses:
       2026 -0.49 / -2.60 pt.
     decision: "kill as specified; do not trade. High forecast-VRP days were not good selling days."
 
+  - id: H-002
+    date: 2026-12-18
+    title: "Better variance forecast (GK+overnight, log-HAR/HAR-X) + regime-conditioned VRP gates"
+    data: "DAT-5 EOD warehouse; panel 2025-01-07..2026-11-18, n=460/symbol"
+    rule: >-
+      RV proxy = Garman-Klass intraday + overnight squared return (x252). Walk-forward log-HAR
+      and HAR-X (log implied variance regressor), 250-day train, 21-day refit; VRP = CM30 IV -
+      HAR-X 21-day forecast; gates: z>0, z>0.5, iv_pct<0.8, contango (CM60>CM30), combinations.
+    trials: 10
+    result: >-
+      REJECTED. Forecast: HAR-log QLIKE 0.295/0.293 vs MA21 0.380/0.310 (DM p 0.23/0.79, not
+      significant); HAR-X 0.323/0.304. VRP->ex-post IC 0.21 NIFTY / 0.04 BANKNIFTY. Best gate
+      G0 z>0: NIFTY +3.86 pt (2025) -> -0.18 pt (2026); BANKNIFTY +1.38 -> -4.18 pt. iv_pct and
+      contango filters did not rescue 2026 (e.g. G1 BANKNIFTY 2026 -7.64 pt). No gate positive
+      in 2026 across both indices.
+    decision: "kill as specified. EOD VRP level/z does not time short premium in 2026."
+
 planned:
-  - id: H-002 (draft)
-    idea: >-
-      Improve the forecast first: range-based realised variance (OHLC; Parkinson/GK/YZ),
-      log-RV HAR/HAR-X with implied vol, evaluated vs MA21/RW on QLIKE; then re-test a
-      VRP gate conditioned on regime (IV percentile, term slope, IV 5-day change, trend day
-      proxy, event proximity) with pre-registered thresholds and 2024-25 -> 2026 split.
+  - id: H-003 (draft)
+    title: "Two-sided volatility regime: when is long volatility (debit/negative-VRP) the edge?"
+    features_pre_registered: "India VIX 252d percentile, realised-vol trend rv5/rv21, index 20-day return, CM60-CM30 slope, VRP z"
+    test: >-
+      EOD: does a simple pre-registered regime score separate positive vs negative ex-post
+      seller edge in both 2025 and 2026? Evaluate long-vol proxy (-ex_post) for gate; require
+      same-sign stability across years, no more than 2 features, and shadow before any paper.
