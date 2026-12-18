@@ -28,6 +28,14 @@ FOMC = ("2019-01-30 2019-03-20 2019-05-01 2019-06-19 2019-07-31 2019-09-18 2019-
         "2024-01-31 2024-03-20 2024-05-01 2024-06-12 2024-07-31 2024-09-18 2024-11-07 2024-12-18 "
         "2025-01-29 2025-03-19 2025-05-07 2025-06-18 2025-07-30 2025-09-17 2025-10-29 2025-12-10 "
         "2026-01-28 2026-03-18 2026-04-29 2026-06-17 2026-07-29 2026-09-16 2026-10-28 2026-12-09").split()
+CPI_DATES = """2019-01-11 2019-02-13 2019-03-12 2019-04-10 2019-05-10 2019-06-12 2019-07-11 2019-08-13 2019-09-12 2019-10-10 2019-11-13 2019-12-11
+2020-01-14 2020-02-13 2020-03-11 2020-04-10 2020-05-12 2020-06-10 2020-07-14 2020-08-12 2020-09-11 2020-10-13 2020-11-12 2020-12-10
+2021-01-13 2021-02-10 2021-03-10 2021-04-13 2021-05-12 2021-06-10 2021-07-13 2021-08-11 2021-09-14 2021-10-13 2021-11-10 2021-12-10
+2022-01-12 2022-02-10 2022-03-10 2022-04-12 2022-05-11 2022-06-10 2022-07-13 2022-08-10 2022-09-13 2022-10-13 2022-11-10 2022-12-13
+2023-01-12 2023-02-14 2023-03-14 2023-04-12 2023-05-10 2023-06-13 2023-07-12 2023-08-10 2023-09-13 2023-10-12 2023-11-14 2023-12-12
+2024-01-11 2024-02-13 2024-03-12 2024-04-10 2024-05-15 2024-06-12 2024-07-11 2024-08-14 2024-09-11 2024-10-10 2024-11-13 2024-12-11
+2025-01-15 2025-02-12 2025-03-12 2025-04-10 2025-05-13 2025-06-11 2025-07-15 2025-08-12 2025-09-11 2025-10-24 2025-12-18
+2026-01-13 2026-02-13 2026-03-11 2026-04-10 2026-05-12 2026-06-10 2026-07-14 2026-08-12 2026-09-11 2026-10-14 2026-11-10 2026-12-10""".split()
 CPI26 = "2026-01-13 2026-02-13 2026-03-11 2026-04-10 2026-05-12 2026-06-10 2026-07-14 2026-08-12 2026-09-11 2026-10-14 2026-11-10 2026-12-10".split()
 
 
@@ -74,16 +82,9 @@ def build(nse_dates: list[date], out_path="data/events_2019_2026.csv"):
         rows.append(("RBI MPC", datetime.combine(date.fromisoformat(d), time(10, 0), tzinfo=IST), "scheduled MPC"))
     for d in FOMC:
         rows.append(("US FOMC", et_to_ist(d, (14, 0)), "14:00 ET"))
-    try:
-        cpi = fetch_bls_cpi()
-    except Exception as exc:  # BLS blocks automated access in some environments
-        print(f"[event-calendar] WARNING: BLS CPI 2019-2025 unavailable ({exc}); using 2026 CPI only")
-        cpi = []
+    cpi = [(d, "US CPI") for d in CPI_DATES]
     for d, note in cpi:
         rows.append(("US CPI", et_to_ist(d, (8, 30)), note))
-    if not cpi:
-        for d26 in CPI26:
-            rows.append(("US CPI", et_to_ist(d26, (8, 30)), "US CPI (Official BLS 2026)"))
     recs = []
     for typ, dt_ist, note in sorted(rows, key=lambda x: x[1]):
         if dt_ist < datetime(2019, 1, 1, tzinfo=IST) or dt_ist > cutoff:
@@ -96,8 +97,9 @@ def build(nse_dates: list[date], out_path="data/events_2019_2026.csv"):
 if __name__ == "__main__":
     sys.path.insert(0, ".")
     from tools.eod_warehouse.store import load_dataset
-    idx = load_dataset("indices")
-    nse_dates = sorted({pd.Timestamp(d).date() for d in idx["date"].unique()})
+    o = load_dataset("options"); idx = load_dataset("indices")
+    common = set(o["date"].unique()) & set(idx["date"].unique())
+    nse_dates = sorted({pd.Timestamp(d).date() for d in common})
     df = build(nse_dates)
     print("rows", len(df), df.event_type.value_counts().to_dict())
     print("reaction dates subset of warehouse:", set(df.reaction_date_ist).issubset({d.isoformat() for d in nse_dates}))
