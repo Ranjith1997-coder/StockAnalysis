@@ -3506,6 +3506,15 @@ function SectorRotationView({ onAuthFail, initialDate }: { onAuthFail: () => voi
   const [refreshKey, setRefreshKey] = useState(0)
 
   useEffect(() => { if (initialDate) setDate(initialDate) }, [initialDate])
+  useEffect(() => {
+    const timer = window.setInterval(() => setRefreshKey((k) => k + 1), 5 * 60 * 1000)
+    const onFocus = () => setRefreshKey((k) => k + 1)
+    window.addEventListener('focus', onFocus)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [])
 
   useEffect(() => {
     const ctrl = new AbortController()

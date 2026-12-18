@@ -1979,6 +1979,40 @@ def _start_enctoken_subscriber():
     t.start()
 
 
+_SECTOR_UPDATE_LOCK = threading.Lock()
+_sector_update_running = False
+
+
+def _run_sector_indices_update():
+    global _sector_update_running
+    try:
+        from tools.eod_warehouse.daily import update_sector_indices
+        days_back = int(os.getenv("SECTOR_INDICES_DAYS_BACK", "5"))
+        result = update_sector_indices(days_back=days_back)
+        logger.info(f"[sector-indices] 20:00 daily update: {result}")
+    except Exception as exc:
+        logger.error(f"[sector-indices] daily update failed: {exc}", exc_info=True)
+    finally:
+        with _SECTOR_UPDATE_LOCK:
+            _sector_update_running = False
+
+
+def _start_sector_indices_update():
+    """Start the 20:00 sector-index EOD capture in the background (single-flight)."""
+    global _sector_update_running
+    if os.getenv("ENABLE_SECTOR_INDICES_UPDATE", "1").strip().lower() in ("0", "false", "off"):
+        logger.info("[sector-indices] daily update disabled (ENABLE_SECTOR_INDICES_UPDATE=0)")
+        return None
+    with _SECTOR_UPDATE_LOCK:
+        if _sector_update_running:
+            logger.info("[sector-indices] updated already running — skipping duplicate trigger")
+            return None
+        _sector_update_running = True
+    thread = threading.Thread(target=_run_sector_indices_update, daemon=True, name="sector-indices-update")
+    thread.start()
+    return thread
+
+
 def _run_daily_loop():
     """Always-running main loop. Self-schedules pre-market, intraday, positional.
 
@@ -2069,6 +2103,7 @@ def _run_daily_loop():
 
             # ── Positional analysis (20:00) ──
             logger.info("=== Positional phase ===")
+            _start_sector_indices_update()
             positional_analysis()
 
             logger.info("=== Daily cycle complete. Sleeping until midnight ===")
