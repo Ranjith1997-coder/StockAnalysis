@@ -62,7 +62,10 @@ def probe(username: str, enctoken: str, timeout: float = 12.0,
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--redis-url", default=os.environ.get("REDIS_URL", "redis://localhost:6379"))
-    parser.add_argument("--username", default=os.environ.get("ZERODHA_USERNAME", ""))
+    parser.add_argument(
+        "--username",
+        default=os.environ.get("ZERODHA_USER") or os.environ.get("ZERODHA_USERNAME", ""),
+    )
     parser.add_argument("--timeout", type=float, default=12.0)
     args = parser.parse_args(argv)
 
