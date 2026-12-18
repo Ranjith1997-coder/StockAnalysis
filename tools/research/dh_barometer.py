@@ -77,6 +77,7 @@ def run(options: pd.DataFrame, indices: pd.DataFrame) -> pd.DataFrame:
             continue
         K = float(min(piv.index, key=lambda k: abs(k - F0)))
         P0 = float(piv.loc[K, "CE"] + piv.loc[K, "PE"])
+        entry_prem = P0
         i0 = idx_pos[t]
         if i0 + 5 >= len(dates):
             continue
@@ -94,8 +95,16 @@ def run(options: pd.DataFrame, indices: pd.DataFrame) -> pd.DataFrame:
             ivp = implied_vol(F_prev, K, Td + 1/365, float(pivd.loc[K, "PE"]), False, r=0.065)
             iv = np.nanmean([ivc if ivc else np.nan, ivp if ivp else np.nan])
             h = _straddle_delta(F_prev, K, max(Td, 1/365), iv if np.isfinite(iv) else 0.15)
-            P1 = float(pivd.loc[K, "CE"] + pivd.loc[K, "PE"])
-            pnl += -(P1 - P0) + h * (Fd - F_prev)   # only valid step-to-step using P0 updated below
+            # straddle priced from the OTM leg + parity (avoids stale ITM CLOSE)
+            disc = math.exp(-0.065 * Td)
+            if K >= F_prev:
+                c_otm = float(pivd.loc[K, "CE"])
+                p1 = 2.0 * c_otm + disc * (K - F_prev)
+            else:
+                p_otm = float(pivd.loc[K, "PE"])
+                p1 = 2.0 * p_otm + disc * (F_prev - K)
+            P1 = float(p1)
+            pnl += -(P1 - P0) + h * (Fd - F_prev)
             P0 = P1; F_prev = Fd
         if not ok:
             continue
@@ -105,7 +114,8 @@ def run(options: pd.DataFrame, indices: pd.DataFrame) -> pd.DataFrame:
             if a == a and b == b and a > 0 and b > 0:
                 sig = float(np.log(a / b))
         out.append({"date": t, "expr": E, "pnl": pnl, "premium": float(piv.loc[K, "CE"] + piv.loc[K, "PE"]),
-                    "r": pnl / max(P0, 1e-6), "signal": sig})
+                    "r": pnl / max(entry_prem, 1e-6), "signal": sig,
+                    "ret_on_spot": pnl / max(F0, 1e-6)})
     return pd.DataFrame(out)
 
 
@@ -120,7 +130,8 @@ def main() -> int:
         s2 = s.dropna(subset=["signal", "r"])
         if len(s2) > 5:
             ic = spearmanr(s2["signal"], s2["r"])
-            print(label, "n", len(s2), "IC(signal->r)", round(float(ic.statistic), 3), "p", round(float(ic.pvalue), 3))
+            ics = spearmanr(s2["signal"], s2["ret_on_spot"])
+            print(label, "n", len(s2), "IC(signal->r%)", round(float(ic.statistic), 3), "p", round(float(ic.pvalue), 3), "IC->ret/spot", round(float(ics.statistic), 3))
     return 0
 
 
