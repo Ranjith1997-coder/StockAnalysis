@@ -2320,6 +2320,7 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
   const [selectedSymbol, setSelectedSymbol] = useState('')
   const [stockLoading, setStockLoading] = useState(false)
   const openReqRef = useRef(0)
+  const loadAbortRef = useRef<AbortController | null>(null)
   const detailRef = useRef<HTMLDivElement | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [info, setInfo] = useState<string | null>(null)
@@ -2330,28 +2331,34 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
   const headers = useMemo(() => ({ 'X-CSRF-Token': session.csrf }), [session.csrf])
 
   const load = useCallback(async () => {
+    loadAbortRef.current?.abort()
+    const ctrl = new AbortController()
+    loadAbortRef.current = ctrl
     try {
       const p = new URLSearchParams({ date })
       if (kind) p.set('kind', kind)
       if (unreadOnly) p.set('unread', '1')
       if (isPrimary && view === 'stocks') {
-        const d = await api<Json>(`/api/v1/alerts/grouped?${p.toString()}`)
+        const d = await api<Json>(`/api/v1/alerts/grouped?${p.toString()}`, { signal: ctrl.signal })
         setGroups(d.groups ?? [])
       } else if (isPrimary && view === 'activity') {
         p.set('bucket_minutes', '15')
-        setActivity(await api<Json>(`/api/v1/alerts/activity?${p.toString()}`))
+        setActivity(await api<Json>(`/api/v1/alerts/activity?${p.toString()}`, { signal: ctrl.signal }))
       } else {
         if (escalatedOnly) p.set('escalated', '1')
         if (symbol.trim()) p.set('symbol', symbol.trim().toUpperCase())
         if (q.trim()) p.set('q', q.trim())
         p.set('limit', '200')
-        const d = await api<Json>(`/api/v1/alerts?${p.toString()}`)
+        const d = await api<Json>(`/api/v1/alerts?${p.toString()}`, { signal: ctrl.signal })
         setItems(d.items ?? [])
       }
       setError(null)
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return
       if (err instanceof ApiError && err.status === 401) onAuthFail()
       setError(err instanceof Error ? err.message : 'load failed')
+    } finally {
+      if (loadAbortRef.current === ctrl) loadAbortRef.current = null
     }
   }, [date, kind, view, unreadOnly, escalatedOnly, symbol, q, isPrimary, onAuthFail])
 
@@ -2382,7 +2389,10 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
   useEffect(() => { if (latestId !== undefined) void load() }, [latestId, load])
   useEffect(() => {
     const t = window.setInterval(() => { void load() }, 15000)
-    return () => window.clearInterval(t)
+    return () => {
+      window.clearInterval(t)
+      loadAbortRef.current?.abort()
+    }
   }, [load])
   useEffect(() => {
     if (!selectedSymbol) return
@@ -2558,7 +2568,10 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
               <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                 {filteredGroups.map((g: Json) => {
                   const series = (g.score_series as Json[] | undefined) ?? []
-                  const scores = series.map((p: Json) => Number(p.score)).filter((v: number) => Number.isFinite(v))
+                  const sparkRaw = Array.isArray(g.spark) ? (g.spark as unknown[]) : null
+                  const scores = sparkRaw
+                    ? sparkRaw.map((v) => Number(v)).filter((v) => Number.isFinite(v))
+                    : series.map((p: Json) => Number(p.score)).filter((v: number) => Number.isFinite(v))
                   const delta = g.score_delta
                   const active = selectedSymbol === String(g.symbol)
                   return (

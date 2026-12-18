@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
+from starlette.middleware.gzip import GZipMiddleware
 
 from lib.logging_util import get_logger
 from services.common.redis_proxy import RedisProxy
@@ -214,6 +215,7 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
     app.state.redis = redis if redis is not None else RedisProxy(settings.redis_url)
     app.state.throttle = LoginThrottle()
     app.state.audit = AuditLog(settings.data_dir, app.state.redis)
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):

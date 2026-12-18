@@ -11,6 +11,8 @@ import os
 import re
 import sqlite3
 import subprocess
+import threading
+import time
 from contextlib import closing
 from dataclasses import asdict
 from datetime import date, datetime, time as dtime
@@ -29,13 +31,14 @@ from lib.alerts import (
     alerts_session,
     alerts_stock,
     alerts_summary,
+    connect as alerts_connect,
     default_db_path as alerts_db_path,
     get_preferences as get_alert_preferences,
     html_to_text,
     list_alerts,
 )
 from lib.daily_info import list_daily_dates, load_daily_info
-from lib import live_quotes, market_hours
+from lib import live_quotes, market_hours, score_index
 from lib.pulse import (
     day_snapshots as pulse_day_snapshots,
     get_snapshot as pulse_get_snapshot,
@@ -999,62 +1002,77 @@ def get_latest_signals(redis, settings: Settings) -> dict:
 
 def _score_series_for(settings: Settings, symbol: str, date_str: str,
                       max_points: int = 80) -> list[dict]:
-    folder = Path(settings.data_dir) / "analysis_history" / str(symbol).upper() / date_str
-    if not folder.exists():
-        return []
-    points: list[dict] = []
-    for file in sorted(folder.glob("*.parquet")):
-        try:
-            frame = pd.read_parquet(file)
-        except Exception as exc:
-            logger.debug("[ui-read] score series file unreadable %s: %s", file, exc)
-            continue
-        for rec in frame.to_dict("records"):
-            if rec.get("result") != "SUCCESS":
-                continue
-            try:
-                sr = json.loads(rec.get("score_result_json") or "{}")
-            except (ValueError, TypeError) as exc:
-                logger.debug("[ui-read] bad score_result_json in %s: %s", file, exc)
-                continue
-            if not isinstance(sr, dict) or sr.get("total_score") is None:
-                continue
-            ts = rec.get("ts")
-            ts_str = ts.isoformat() if hasattr(ts, "isoformat") else str(ts)
-            shadow = sr.get("shadow") if isinstance(sr.get("shadow"), dict) else None
-            try:
-                score = float(sr["total_score"])
-            except (TypeError, ValueError) as exc:
-                logger.debug("[ui-read] bad total_score in %s: %s", file, exc)
-                continue
-            points.append({"ts": ts_str, "score": score,
-                           "priority": sr.get("priority"),
-                           "shadow_score": shadow.get("total_score") if shadow else None})
-    points.sort(key=lambda p: p["ts"])
-    if len(points) > max_points:
-        step = max(1, len(points) // max_points)
-        points = points[::step]
-    return points
+    history_root = Path(settings.data_dir) / "analysis_history"
+    return score_index.get_symbol_series(history_root, symbol, date_str, max_points)
+
+
+_GROUPED_CACHE: dict[tuple, tuple[tuple, float, dict]] = {}
+_GROUPED_LOCKS: dict[tuple, threading.Lock] = {}
+_GROUPED_CACHE_GUARD = threading.Lock()
+_GROUPED_CACHE_TTL = 15.0
+_GROUPED_CACHE_MAX = 32
+
+
+def _alerts_data_version(db_path: str | Path) -> tuple:
+    try:
+        with closing(alerts_connect(db_path, read_only=True)) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(read),0), COALESCE(MAX(id),0), "
+                "COALESCE(SUM(dup_count),0) FROM alerts"
+            ).fetchone()
+        return tuple(int(v or 0) for v in row)
+    except Exception as exc:
+        logger.debug("[ui-read] alerts version query failed: %s", exc)
+        return (-1,)
+
+
+def _build_alerts_grouped(settings: Settings, db, day: str, kind: str,
+                          unread: bool) -> dict:
+    data = alerts_grouped(db, day, kind=kind or None, unread=unread)
+    daily = score_index.load_daily_scores(Path(settings.data_dir) / "analysis_history", day)
+    for group in data["groups"]:
+        points = daily.get(str(group.get("symbol") or "").upper(), [])
+        series = score_index.downsample(points, 80)
+        group["spark"] = score_index.spark_from_series(series, 24)
+        if series:
+            group["latest_score"] = series[-1]["score"]
+            group["first_score"] = series[0]["score"]
+            group["score_delta"] = round(series[-1]["score"] - series[0]["score"], 2)
+        elif group.get("latest_score") is not None and group.get("first_score") is not None:
+            group["score_delta"] = round(group["latest_score"] - group["first_score"], 2)
+    return {"schema_version": SCHEMA_VERSION, "date": day, "kind": kind,
+            "count": data["count"], "groups": data["groups"]}
 
 
 def get_alerts_grouped(settings: Settings, date_str: str | None = None,
                        kind: str | None = None, unread: bool = False) -> dict:
     day = _validate_day(date_str)
     db = alerts_db_path(settings.data_dir)
-    data = alerts_grouped(db, day, kind=kind or None, unread=unread)
-    for group in data["groups"]:
-        series = _score_series_for(settings, group["symbol"], day)
-        if series:
-            group["score_series"] = series
-            group["latest_score"] = series[-1]["score"]
-            group["first_score"] = series[0]["score"]
-            group["score_delta"] = round(series[-1]["score"] - series[0]["score"], 2)
-        else:
-            group["score_series"] = []
-            if group.get("latest_score") is not None and group.get("first_score") is not None:
-                group["score_delta"] = round(group["latest_score"] - group["first_score"], 2)
-    return {"schema_version": SCHEMA_VERSION, "date": day, "kind": kind,
-            "count": data["count"], "groups": data["groups"]}
+    version = _alerts_data_version(db)
+    key = (str(db), day, kind or "", bool(unread))
+    now = time.time()
+    with _GROUPED_CACHE_GUARD:
+        cached = _GROUPED_CACHE.get(key)
+        if cached and cached[0] == version and now - cached[1] < _GROUPED_CACHE_TTL:
+            return cached[2]
+        lock = _GROUPED_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _GROUPED_LOCKS[key] = lock
+    with lock:
+        now = time.time()
+        with _GROUPED_CACHE_GUARD:
+            cached = _GROUPED_CACHE.get(key)
+            if cached and cached[0] == version and now - cached[1] < _GROUPED_CACHE_TTL:
+                return cached[2]
+        result = _build_alerts_grouped(settings, db, day, kind or "", bool(unread))
+        with _GROUPED_CACHE_GUARD:
+            _GROUPED_CACHE[key] = (version, time.time(), result)
+            if len(_GROUPED_CACHE) > _GROUPED_CACHE_MAX:
+                oldest = sorted(_GROUPED_CACHE.items(), key=lambda kv: kv[1][1])[: len(_GROUPED_CACHE) - _GROUPED_CACHE_MAX]
+                for old_key, _ in oldest:
+                    _GROUPED_CACHE.pop(old_key, None)
+        return result
 
 
 def get_alert_stock(settings: Settings, symbol: str, date_str: str | None = None,

@@ -134,6 +134,14 @@ class ResultRecorder:
             with self._lock:
                 self._rows[f"{symbol}:{day}"] = self._rows.get(f"{symbol}:{day}", 0) + len(rows)
                 self._files += 1
+        try:
+            from lib.score_index import update_after_flush
+            rows_by_day: dict[str, list[dict]] = {}
+            for (_symbol, day, _bucket), rows in buffer.items():
+                rows_by_day.setdefault(day, []).extend(rows)
+            update_after_flush(self._root, rows_by_day)
+        except Exception as exc:      # noqa: BLE001 - score index must not break capture
+            logger.error("[analysis-capture] score index update failed: %s", exc)
         self._write_manifest(saved_files=len(buffer))
         self._maybe_prune()
         return written

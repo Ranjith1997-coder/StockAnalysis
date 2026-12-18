@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -155,7 +156,84 @@ def test_revamp_endpoints(tmp_path):
     assert day_doc.status_code == 200 and day_doc.json()["sections"]["fii_dii_activity"]["fii_cash_net"] == 10.0
     assert client.get("/api/v1/daily/2026-12-01").status_code == 404
     assert client.get("/api/v1/daily/not-a-date").status_code == 422
-    assert get_alerts_grouped(settings, DAY, kind="intraday")["groups"][0]["score_series"]
+    grouped_slow = get_alerts_grouped(settings, DAY, kind="intraday")["groups"][0]
+    assert grouped_slow["spark"] == [95.0, 122.0]
+    assert "score_series" not in grouped_slow
     assert get_alert_stock(settings, "NIFTY", DAY)["alerts"]
     assert get_daily(settings, DAY)["date"] == DAY
     assert get_daily_dates(settings)["count"] == 1
+
+
+def test_grouped_single_flight_coalesces_concurrent_requests(tmp_path, monkeypatch):
+    from services.ui import read_models as rm
+
+    settings = Settings(data_dir=tmp_path / "data", static_dir=tmp_path / "static",
+                        password_hash="x", session_secret="s" * 32, cookie_secure=False)
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    store = AlertStore(Path(settings.data_dir) / "alerts.db")
+    process_job(store, _fields("NIFTY", ts="2026-12-17T09:30:00", score=100),
+                mode="ops_only", now=NOW)
+    started = threading.Event()
+    release = threading.Event()
+    calls = {"n": 0}
+    original = rm._build_alerts_grouped
+
+    def slow_build(*args, **kwargs):
+        calls["n"] += 1
+        started.set()
+        release.wait(timeout=5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(rm, "_build_alerts_grouped", slow_build)
+    results = []
+
+    def worker():
+        results.append(rm.get_alerts_grouped(settings, DAY, kind="intraday"))
+
+    t1 = threading.Thread(target=worker)
+    t2 = threading.Thread(target=worker)
+    t1.start()
+    assert started.wait(timeout=2)
+    t2.start()
+    release.set()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+    assert calls["n"] == 1
+    assert len(results) == 2 and results[0]["count"] == results[1]["count"] == 1
+
+
+def test_grouped_cache_invalidation_and_gzip(tmp_path):
+    from lib.alerts import mark_read
+
+    client, settings = _client(tmp_path)
+    db = Path(settings.data_dir) / "alerts.db"
+    store = AlertStore(db)
+    first = process_job(store, _fields("NIFTY", ts="2026-12-17T09:30:00", score=100),
+                        mode="ops_only", now=NOW)
+    resp = client.get(f"/api/v1/alerts/grouped?date={DAY}&kind=intraday")
+    assert resp.status_code == 200
+    g = resp.json()["groups"][0]
+    assert g["count"] == 1 and g["unread"] == 1
+    # new alert invalidates cached grouped view immediately
+    process_job(store, _fields("NIFTY", ts="2026-12-17T10:15:00", score=125,
+                               message="<b>[HIGH] NIFTY</b> setup second"),
+                mode="ops_only", now=NOW)
+    g2 = client.get(f"/api/v1/alerts/grouped?date={DAY}&kind=intraday").json()["groups"][0]
+    assert g2["count"] == 2 and g2["unread"] == 2
+    # mark-read mutation invalidates cache (unread count changes)
+    mark_read(db, int(first["id"]))
+    g3 = client.get(f"/api/v1/alerts/grouped?date={DAY}&kind=intraday").json()["groups"][0]
+    assert g3["count"] == 2 and g3["unread"] == 1
+    # unread=true is cached separately but reflects the read state
+    g4 = client.get(f"/api/v1/alerts/grouped?date={DAY}&kind=intraday&unread=1").json()["groups"][0]
+    assert g4["count"] == 1
+    # larger list response is gzipped when the client accepts gzip
+    for i in range(6):
+        process_job(store, _fields("SENSEX" if i % 2 else "BANKNIFTY",
+                                   ts=f"2026-12-17T10:{20 + i}:00", score=90 + i,
+                                   message=f"<b>[MEDIUM] IDX</b> alert body {i} " + "x" * 300),
+                    mode="ops_only", now=NOW)
+    big = client.get(f"/api/v1/alerts?date={DAY}&kind=intraday&limit=50",
+                     headers={"Accept-Encoding": "gzip"})
+    assert big.status_code == 200
+    assert big.headers.get("content-encoding") == "gzip"

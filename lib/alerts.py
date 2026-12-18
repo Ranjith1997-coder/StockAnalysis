@@ -59,6 +59,8 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_ts ON alerts(ts DESC);
 CREATE INDEX IF NOT EXISTS idx_alerts_kind_read ON alerts(kind, read, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_alerts_kind_ts ON alerts(kind, ts DESC, id);
+CREATE INDEX IF NOT EXISTS idx_alerts_symbol_upper_ts ON alerts(UPPER(symbol), ts DESC);
 CREATE INDEX IF NOT EXISTS idx_alerts_dedupe ON alerts(dedupe_hash, ts DESC);
 
 CREATE TABLE IF NOT EXISTS alert_preferences (
@@ -715,7 +717,8 @@ def alerts_grouped(db_path: str | Path | None, date_str: str | None = None,
     try:
         with closing(connect(path, read_only=True)) as conn:
             rows = conn.execute(
-                f"SELECT * FROM alerts WHERE {' AND '.join(clauses)} ORDER BY ts ASC, id ASC",
+                "SELECT id, ts, kind, priority, symbol, title, read, score, setup "
+                f"FROM alerts WHERE {' AND '.join(clauses)} ORDER BY ts ASC, id ASC",
                 params,
             ).fetchall()
     except sqlite3.Error as exc:
@@ -723,32 +726,37 @@ def alerts_grouped(db_path: str | Path | None, date_str: str | None = None,
         return {"groups": [], "count": 0}
     groups: dict[str, dict] = {}
     for row in rows:
-        item = _row_to_item(row)
-        sym = str(item["symbol"])
+        sym = str(row["symbol"])
+        ts = row["ts"]
+        priority = row["priority"]
+        title = row["title"]
+        score = row["score"]
+        kind = row["kind"]
+        setup = row["setup"]
         g = groups.setdefault(sym, {
             "symbol": sym, "count": 0, "unread": 0, "highest_priority": None,
-            "first_ts": item["ts"], "last_ts": item["ts"], "latest_title": item["title"],
+            "first_ts": ts, "last_ts": ts, "latest_title": title,
             "latest_score": None, "first_score": None, "setups": [], "kinds": {},
-            "latest_id": item["id"], "latest_priority": item["priority"],
+            "latest_id": int(row["id"]), "latest_priority": priority,
         })
         g["count"] += 1
-        if not item["read"]:
+        if not row["read"]:
             g["unread"] += 1
-        if g["highest_priority"] is None or _PRIORITY_RANK[item["priority"]] < _PRIORITY_RANK.get(g["highest_priority"], 99):
-            g["highest_priority"] = item["priority"]
-        g["first_ts"] = min(g["first_ts"], item["ts"])
-        if item["ts"] >= g["last_ts"]:
-            g["last_ts"] = item["ts"]
-            g["latest_title"] = item["title"]
-            g["latest_id"] = item["id"]
-            g["latest_priority"] = item["priority"]
-        if item.get("score") is not None:
+        if g["highest_priority"] is None or _PRIORITY_RANK[priority] < _PRIORITY_RANK.get(g["highest_priority"], 99):
+            g["highest_priority"] = priority
+        g["first_ts"] = min(g["first_ts"], ts)
+        if ts >= g["last_ts"]:
+            g["last_ts"] = ts
+            g["latest_title"] = title
+            g["latest_id"] = int(row["id"])
+            g["latest_priority"] = priority
+        if score is not None:
             if g["first_score"] is None:
-                g["first_score"] = item["score"]
-            g["latest_score"] = item["score"]
-        if item.get("setup") and item["setup"] not in g["setups"]:
-            g["setups"].append(item["setup"])
-        g["kinds"][item["kind"]] = g["kinds"].get(item["kind"], 0) + 1
+                g["first_score"] = score
+            g["latest_score"] = score
+        if setup and setup not in g["setups"]:
+            g["setups"].append(setup)
+        g["kinds"][kind] = g["kinds"].get(kind, 0) + 1
     out = sorted(groups.values(), key=lambda x: x["last_ts"], reverse=True)
     return {"groups": out, "count": len(out)}
 
