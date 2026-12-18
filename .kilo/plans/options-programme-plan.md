@@ -203,6 +203,16 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (late) — **MFIV D2/D3 diagnostics**: `tools/research/mfiv_diagnostics.py`.
+  D2 variance points (vol²·10⁴): NIFTY 2026 skew premium (MFIV30−ATM30²) **+23.2**
+  (threshold +18) lifting 2026 total VRP −50.7 → **−22.9** (55% toward zero; not
+  below −30 fail line); 2025 total +30.0. BANKNIFTY 2026 skew +15.2, total −89.4
+  (fails); SENSEX 2026 skew −7.1, total −67.9 (2024 SENSEX skew −117.6 looks
+  unreliable/early data). D3 overnight variance share (sum rv_on/sum rv_total):
+  NIFTY 0.289→0.457→**0.522** (2024/25/26), BANKNIFTY 0.272→0.377→0.469,
+  SENSEX 0.338→0.464→0.542 — overnight jumps now >half of NIFTY/SENSEX variance
+  (≥0.38 ✓, but ratio to 2025 is 1.14–1.24, below 1.35). Next: D4 DH-straddle
+  barometer + H-004 sensitivity.
 - 2026-12-18 (late) — **MFIV D1 fixed per critique**: major-step walk (100/500-pt),
   far-wing sync relaxation (contracts>=2, |close-settle|<=12%), Jiang-Tian tail
   completion, monthly-only CM30_VIX (min_front 3d), SENSEX >16d gates.
