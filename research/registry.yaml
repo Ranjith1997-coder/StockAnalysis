@@ -65,7 +65,7 @@ hypotheses:
       PROMISING BUT NOT PROMOTABLE (n too small). SH2: 5 trades (2025: 2, 2026: 3), 80% win,
       mean +₹3,134 / +0.31R, pooled 90% bootstrap CI [+₹913, +₹4,974]; 2026 CI [-₹343, +₹4,495]
       includes 0. Baseline ALL: 7 trades, mean −₹8,023 / −0.80R.
-    decision: "No paper. Freeze rule and collect forward shadow rows (EOD shadow ledger) until >=30 trades/CI>0; then re-evaluate."
+    decision: "No paper. Rule frozen; forward EOD shadow ledger (tools/research/h004_shadow.py, data/shadow/h004_sh2.parquet) starts after the 2026-11-18 panel; runs daily in research-shadow.service. No signals through 2026-12-18 (VRP_t negative). Re-evaluate at >=30 forward trades."
 
 planned:
   - id: H-005 (draft)

@@ -203,6 +203,13 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (night) — **H-004 forward shadow ledger** (`tools/research/h004_shadow.py`):
+  refactored `sh2_structure` into `select_entry`/`close_entry` (backtest parity verified:
+  SH2 5 trades +₹3,134, ALL 7 −₹8,023); shadow computes signals from live-style HAR-X + IV
+  (no forward target needed, so the latest EOD dates count), watermark 2026-11-18,
+  non-overlap ≥21 sessions, 21-session exits. `research-shadow.service` now runs S-A runner
+  and H-004 shadow at 17:15. No signals 11-19..12-18 (VRP_t negative) — ledger empty, rule
+  standing aside as intended. 20 research tests.
 - 2026-12-18 (night) — **H-004 structure validation of NIFTY SH2**: `tools/research/sh2_structure.py`
   (non-overlapping iron condor ±1σ/±1.25σ, nearest 30–45d expiry, 0.5% slippage per leg/side
   + statutory costs, 1R sizing, 21-session exit) + report `docs/research/2026-12-18-sh2-structure-test.md`.

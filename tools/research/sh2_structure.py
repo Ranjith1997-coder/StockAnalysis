@@ -91,7 +91,8 @@ def _costs(ch, qty: int, entry_short: float, entry_long: float,
     return brokerage + exchange + stt + stamp + sebi + gst
 
 
-def simulate_trade(options: pd.DataFrame, entry_date: str, dates: list[str], ch) -> dict | None:
+def select_entry(options: pd.DataFrame, entry_date: str) -> dict | None:
+    """Pick expiry + iron condor and size to 1R at settlement prices (no exit)."""
     day = options[(options["date"] == entry_date) & (options["symbol"] == SYMBOL)
                   & (options["instrument"] == "OPT")].copy()
     if day.empty:
@@ -113,31 +114,9 @@ def simulate_trade(options: pd.DataFrame, entry_date: str, dates: list[str], ch)
     cond = select_condor(piv, atm["forward"], atm["iv"], dte / 365.0)
     if cond is None:
         return None
-    i = dates.index(entry_date)
-    if i + HORIZON >= len(dates):
-        return None
-    exit_date = dates[i + HORIZON]
-    exit_day = options[(options["date"] == exit_date) & (options["symbol"] == SYMBOL)
-                       & (options["expiry"] == expiry)]
-    if exit_day.empty:
-        return None
-    epiv = _pivot(exit_day, expiry)
-    keys = {"PE": ["strike_lp", "strike_sp"], "CE": ["strike_sc", "strike_lc"]}
-    for typ, names in keys.items():
-        if any(cond[n] not in epiv.index for n in names):
-            return None
-    exit_px = {
-        "px_lp": float(epiv.loc[cond["strike_lp"], "PE"]),
-        "px_sp": float(epiv.loc[cond["strike_sp"], "PE"]),
-        "px_sc": float(epiv.loc[cond["strike_sc"], "CE"]),
-        "px_lc": float(epiv.loc[cond["strike_lc"], "CE"]),
-    }
     entry_credit = cond["px_sp"] + cond["px_sc"] - cond["px_lp"] - cond["px_lc"]
-    exit_debit = exit_px["px_sp"] + exit_px["px_sc"] - exit_px["px_lp"] - exit_px["px_lc"]
     slip_entry = sum(max(0.05, SLIP_PCT * cond[k]) for k in ("px_sp", "px_sc", "px_lp", "px_lc"))
-    slip_exit = sum(max(0.05, SLIP_PCT * exit_px[k]) for k in ("px_sp", "px_sc", "px_lp", "px_lc"))
     credit_net = entry_credit - slip_entry
-    debit_net = exit_debit + slip_exit
     width = max(cond["strike_sp"] - cond["strike_lp"], cond["strike_lc"] - cond["strike_sc"])
     lot_raw = day.loc[day["expiry"] == expiry, "lot_size"].dropna()
     lot = int(lot_raw.iloc[0]) if len(lot_raw) else 65
@@ -151,18 +130,59 @@ def simulate_trade(options: pd.DataFrame, entry_date: str, dates: list[str], ch)
             lots = 1
         else:
             return None
-    qty = lot * lots
-    costs = _costs(ch, qty, cond["px_sp"] + cond["px_sc"], cond["px_lp"] + cond["px_lc"],
-                   exit_px["px_sp"] + exit_px["px_sc"], exit_px["px_lp"] + exit_px["px_lc"])
-    pnl = (credit_net - debit_net) * qty - costs
     return {
-        "entry_date": entry_date, "exit_date": exit_date, "expiry": expiry, "dte": dte,
+        "entry_date": entry_date, "expiry": expiry, "dte": dte,
         "strike_lp": cond["strike_lp"], "strike_sp": cond["strike_sp"],
         "strike_sc": cond["strike_sc"], "strike_lc": cond["strike_lc"],
-        "entry_credit": entry_credit, "exit_debit": exit_debit,
+        "entry_credit": entry_credit, "slip_entry": slip_entry,
+        "px_lp": cond["px_lp"], "px_sp": cond["px_sp"],
+        "px_sc": cond["px_sc"], "px_lc": cond["px_lc"],
         "lot_size": lot, "lots": lots, "max_loss_per_lot": max_loss_lot,
-        "costs": costs, "pnl": pnl, "r": pnl / risk_unit,
     }
+
+
+def close_entry(options: pd.DataFrame, trade: dict, dates: list[str], ch) -> dict | None:
+    """Exit after HORIZON sessions at settlement prices; P&L after slippage and costs."""
+    entry_date = trade["entry_date"]
+    expiry = trade["expiry"]
+    i = dates.index(entry_date)
+    if i + HORIZON >= len(dates):
+        return None
+    exit_date = dates[i + HORIZON]
+    exit_day = options[(options["date"] == exit_date) & (options["symbol"] == SYMBOL)
+                       & (options["expiry"] == expiry)]
+    if exit_day.empty:
+        return None
+    epiv = _pivot(exit_day, expiry)
+    for typ, names in (("PE", ["strike_lp", "strike_sp"]), ("CE", ["strike_sc", "strike_lc"])):
+        if any(trade[n] not in epiv.index for n in names):
+            return None
+    exit_px = {
+        "px_lp": float(epiv.loc[trade["strike_lp"], "PE"]),
+        "px_sp": float(epiv.loc[trade["strike_sp"], "PE"]),
+        "px_sc": float(epiv.loc[trade["strike_sc"], "CE"]),
+        "px_lc": float(epiv.loc[trade["strike_lc"], "CE"]),
+    }
+    exit_debit = exit_px["px_sp"] + exit_px["px_sc"] - exit_px["px_lp"] - exit_px["px_lc"]
+    slip_exit = sum(max(0.05, SLIP_PCT * exit_px[k]) for k in ("px_sp", "px_sc", "px_lp", "px_lc"))
+    credit_net = trade["entry_credit"] - trade["slip_entry"]
+    debit_net = exit_debit + slip_exit
+    qty = int(trade["lot_size"]) * int(trade["lots"])
+    costs = _costs(ch, qty, trade["px_sp"] + trade["px_sc"], trade["px_lp"] + trade["px_lc"],
+                   exit_px["px_sp"] + exit_px["px_sc"], exit_px["px_lp"] + exit_px["px_lc"])
+    pnl = (credit_net - debit_net) * qty - costs
+    return {"exit_date": exit_date, "exit_debit": exit_debit, "costs": costs,
+            "pnl": pnl, "r": pnl / (CAPITAL * R_PCT)}
+
+
+def simulate_trade(options: pd.DataFrame, entry_date: str, dates: list[str], ch) -> dict | None:
+    entry = select_entry(options, entry_date)
+    if entry is None:
+        return None
+    closed = close_entry(options, entry, dates, ch)
+    if closed is None:
+        return None
+    return {**entry, **closed}
 
 
 def _summary(df: pd.DataFrame) -> dict:

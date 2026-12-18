@@ -10,3 +10,4 @@ WorkingDirectory=/home/hacker/StockAnalysis
 Environment=PYTHONPATH=/home/hacker/StockAnalysis
 ExecStart=/home/hacker/StockAnalysis/.venv/bin/python -m tools.shadow.s_a_runner
 Nice=10
+ExecStart=/home/hacker/StockAnalysis/.venv/bin/python -m tools.research.h004_shadow
