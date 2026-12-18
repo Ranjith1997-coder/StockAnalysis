@@ -34,6 +34,17 @@ def fo_bhavcopy_urls(day: date) -> list[str]:
     return [f"{BASE}/content/fo/BhavCopy_NSE_FO_0_0_0_{nd}_F_0000.csv.zip", legacy]
 
 
+def participant_oi_url(day: date) -> str:
+    """NSE nsccl participant-wise OI (verified working 2024 & 2026)."""
+    return f"https://nsearchives.nseindia.com/content/nsccl/fao_participant_oi_{day.strftime('%d%m%Y')}.csv"
+
+
+def fetch_participant_oi_text(day: date, fetch=None) -> str | None:
+    fetch = fetch or fetch_url
+    payload = fetch(participant_oi_url(day))
+    return payload.decode("utf-8-sig", errors="replace") if payload else None
+
+
 def ind_close_url(day: date) -> str:
     return f"{BASE}/content/indices/ind_close_all_{day.strftime('%d%m%Y')}.csv"
 

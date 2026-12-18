@@ -171,3 +171,33 @@ def test_daily_covers_two_day_lookback(monkeypatch):
     assert daily.main() == 0
     assert captured["start"] == real_date(2026, 12, 16)
     assert captured["end"] == real_date(2026, 12, 18)
+
+
+POI = ('"Participant wise Open Interest (no. of contracts) in Equity Derivatives as on Dec 17, 2026",,,,,,,,,,,,,,\n'
+       'Client Type,Future Index Long,Future Index Short,Option Index Call Long,Option Index Put Long,Option Index Call Short,Option Index Put Short,Total Long,Total Short\n'
+       'Client,178968,73483,3975482,2811331,3822310,3349584,14000743,9931710\n'
+       'DII,44934,28938,12410,54986,2140,1274,560011,5102541\n'
+       'FII,100,200,300,400,500,600,700,800\n'
+       'Pro,10,20,30,40,50,60,70,80\n'
+       'Total,1000,2000,3000,4000,5000,6000,7000,8000\n')
+
+
+def test_participant_oi_parser():
+    from tools.eod_warehouse.parsers import parse_participant_oi
+    df = parse_participant_oi(POI, "2026-12-17")
+    assert len(df) == 5
+    assert set(df["participant"]) == {"Client", "DII", "FII", "Pro", "Total"}
+    client = df[df["participant"] == "Client"].iloc[0]
+    assert client["date"] == "2026-12-17"
+    assert client["option_index_call_long"] == 3975482
+    assert client["option_index_put_short"] == 3349584
+    assert client["total_short"] == 9931710
+
+
+def test_backfill_participant_oi(tmp_path):
+    from tools.eod_warehouse.store import load_dataset
+    stats = backfill("2026-12-17", "2026-12-17", datasets=("participant_oi",), root=tmp_path,
+                     fetch_poi=lambda url: POI.encode() if "17122026" in url else None, pause=0.0)
+    assert stats["written"] == {"participant_oi": 1}
+    df = load_dataset("participant_oi", tmp_path)
+    assert len(df) == 5 and "option_index_call_long" in df.columns

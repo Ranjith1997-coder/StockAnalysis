@@ -255,3 +255,47 @@ def parse_sector_indices(text: str) -> pd.DataFrame:
         "div_yield": _num(df.get("Div Yield")),
     })
     return out.sort_values(["date", "symbol"]).reset_index(drop=True)
+
+
+PARTICIPANT_COLUMNS = [
+    "date", "participant", "future_index_long", "future_index_short",
+    "future_stock_long", "future_stock_short", "option_index_call_long",
+    "option_index_put_long", "option_index_call_short", "option_index_put_short",
+    "option_stock_call_long", "option_stock_put_long", "option_stock_call_short",
+    "option_stock_put_short", "total_long", "total_short",
+]
+
+
+def parse_participant_oi(text: str, date_str: str) -> pd.DataFrame:
+    """NSE nsccl fao_participant_oi_DDMMYYYY.csv (banner line + header + 5 rows).
+
+    Values are numbers of contracts per Client/DII/FII/Pro/Total.
+    """
+    if not text or not text.strip():
+        return pd.DataFrame(columns=PARTICIPANT_COLUMNS)
+    lines = text.splitlines()
+    hdr_idx = next((i for i, ln in enumerate(lines) if "Client Type" in ln), None)
+    if hdr_idx is None:
+        raise ValueError("participant OI file: header 'Client Type' not found")
+    import io as _io
+    df = pd.read_csv(_io.StringIO("\n".join(lines[hdr_idx:])), dtype=str)
+    df.columns = [c.replace('"', "").strip() for c in df.columns]
+    df["Client Type"] = df["Client Type"].str.replace('"', "").str.strip()
+    df = df[df["Client Type"].isin(["Client", "DII", "FII", "Pro", "Total"])].copy()
+    rename = {
+        "Client Type": "participant", "Future Index Long": "future_index_long",
+        "Future Index Short": "future_index_short", "Future Stock Long": "future_stock_long",
+        "Future Stock Short": "future_stock_short", "Option Index Call Long": "option_index_call_long",
+        "Option Index Put Long": "option_index_put_long", "Option Index Call Short": "option_index_call_short",
+        "Option Index Put Short": "option_index_put_short", "Option Stock Call Long": "option_stock_call_long",
+        "Option Stock Put Long": "option_stock_put_long", "Option Stock Call Short": "option_stock_call_short",
+        "Option Stock Put Short": "option_stock_put_short", "Total Long": "total_long",
+        "Total Short": "total_short",
+    }
+    df = df.rename(columns=rename)
+    df["date"] = date_str
+    for col in PARTICIPANT_COLUMNS[2:]:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col].str.replace(",", ""), errors="coerce")
+    keep = [c for c in PARTICIPANT_COLUMNS if c in df.columns]
+    return df[keep].reset_index(drop=True)

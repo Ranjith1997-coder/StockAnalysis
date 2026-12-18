@@ -5,10 +5,11 @@ from datetime import date, timedelta
 
 from lib.logging_util import get_logger
 
-from .parsers import parse_fo_bhavcopy, parse_ind_close, parse_sector_indices
+from .parsers import parse_fo_bhavcopy, parse_ind_close, parse_participant_oi, parse_sector_indices
 from .sources import (
     fetch_fo_bhavcopy_text,
     fetch_ind_close_text,
+    fetch_participant_oi_text,
     fetch_url,
     polite_pause,
 )
@@ -31,7 +32,7 @@ def iter_weekdays(start: date, end: date):
 
 def backfill(start, end, datasets=("options", "indices"), root=None, force: bool = False,
              dry_run: bool = False, fetch_fo=fetch_url, fetch_ind=fetch_url,
-             pause: float = 0.0, progress=None) -> dict:
+             fetch_poi=fetch_url, pause: float = 0.0, progress=None) -> dict:
     """Download and store each weekday in [start, end]. Holidays simply miss."""
     start, end = _as_date(start), _as_date(end)
     stats = {
@@ -64,6 +65,21 @@ def backfill(start, end, datasets=("options", "indices"), root=None, force: bool
                     stats["missing"][dataset] += 1
                     continue
                 write_dataset("options", ds, df, root)
+            elif dataset == "participant_oi":
+                text = fetch_participant_oi_text(day, fetch=fetch_poi)
+                if not text:
+                    stats["missing"][dataset] += 1
+                    continue
+                try:
+                    df = parse_participant_oi(text, ds)
+                except Exception as exc:
+                    logger.warning("[eod] %s participant OI parse failed: %s", ds, exc)
+                    stats["missing"][dataset] += 1
+                    continue
+                if df.empty:
+                    stats["missing"][dataset] += 1
+                    continue
+                write_dataset("participant_oi", ds, df, root)
             else:
                 text = fetch_ind_close_text(day, fetch=fetch_ind)
                 if not text:
