@@ -491,6 +491,10 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
     from lib.fno.quotes import ENTRY_QUOTE_MAX_AGE_S, LegQuote
 
     strict_quotes = os.environ.get("PAPER_ENTRY_QUOTE_GATE", "strict").strip().lower() == "strict"
+    try:
+        min_entry_oi = max(0.0, float(os.environ.get("QUOTE_ENTRY_MIN_OI", "0") or 0))
+    except ValueError:
+        min_entry_oi = 0.0
     now_ts = time.time()
     feed_ok, feed_detail = (True, "")
     if strict_quotes:
@@ -536,6 +540,15 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
                                          "mid": quote.mid},
                                threshold={"spread_ticks": round(limit_ticks, 1)},
                                summary=f"{planned.strike:g}{planned.option_type} spread {quote.spread_ticks or 0:.0f} ticks > allowed {limit_ticks:.0f}")
+            from lib.fno.option_math import is_liquid_quote
+            oi_val = tick.get("oi", tick.get("open_interest", 0)) or 0
+            if not is_liquid_quote(quote.bid, quote.ask, oi_val,
+                                   max_spread_pct=0.03, min_oi=min_entry_oi):
+                return _reject("illiquid_strike", label=f"{planned.strike:g}{planned.option_type}",
+                               observed={"strike": planned.strike, "option_type": planned.option_type,
+                                         "oi": oi_val, "bid": quote.bid, "ask": quote.ask},
+                               threshold={"min_oi": min_entry_oi, "max_spread_pct": 0.03},
+                               summary=f"{planned.strike:g}{planned.option_type} fails I15 liquidity (OI {oi_val}, spread)")
             fill = quote.touch(planned.side)
         else:
             fill = get_fill_price(tick, planned.side)

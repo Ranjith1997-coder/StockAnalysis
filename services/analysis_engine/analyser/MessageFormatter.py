@@ -364,6 +364,8 @@ def _fmt_future_coc(data, trend):
         parts.append(f"ann_coc={data.ann_coc:.1f}%")
     if data.days_to_expiry is not None:
         parts.append(f"expiry={data.days_to_expiry}d")
+    if getattr(data, "rollover_pct", None) is not None:
+        parts.append(f"rollover={data.rollover_pct:.1f}%")
     line += f" <code>{' | '.join(parts)}</code>"
     return [line]
 
@@ -383,6 +385,12 @@ def _fmt_pcr_bias(data, trend):
     trend_dir = getattr(data, "trend_direction", "")
     suffix    = f" [{strength}/{trend_dir}]" if strength else ""
     return [f"  PCR Bias: <b>{data.bias}</b> PCR=<code>{data.total_pcr:.3f}</code>{suffix}"]
+
+
+@MessageFormatter.register("PCR_FLOW")
+def _fmt_pcr_flow(data, trend):
+    return [f"  PCR Flow: <b>{data.divergence}</b> OI-PCR=<code>{data.oi_pcr:.3f}</code> "
+            f"Vol-PCR=<code>{data.vol_pcr:.3f}</code> Turnover-PCR=<code>{data.turnover_pcr}</code>"]
 
 
 @MessageFormatter.register("PCR_TREND")
@@ -1025,3 +1033,11 @@ def _fmt_gex_wall(data, trend):
     return [
         f"  🧱 GEX walls: call <code>{nearest_call}</code> | put <code>{nearest_put}</code>",
     ]
+
+
+# ── O1 order-book pressure ────────────────────────────────────────────────────
+
+@MessageFormatter.register("OB_PRESSURE")
+def _fmt_ob_pressure(data, trend):
+    return [f"  OB Pressure: <b>{data.side}</b> OBI_L5=<code>{data.obi_l5:+.2f}</code> "
+            f"microprice_edge=<code>{data.microprice_edge}</code> ticks"]

@@ -150,3 +150,48 @@ def expected_move_band(spot: float, straddle: float, sigmas: float = 1.0) -> tup
     """Price band ``spot ± sigmas·σ`` for the remaining life."""
     sigma = expected_move_sigma(straddle) * sigmas
     return spot - sigma, spot + sigma
+
+
+def bid_ask_spread_pct(bid, ask) -> float:
+    if _is_nan(bid) or _is_nan(ask):
+        return float("inf")
+    bid_f, ask_f = float(bid), float(ask)
+    if bid_f <= 0 or ask_f <= 0 or ask_f < bid_f:
+        return float("inf")
+    mid = (bid_f + ask_f) / 2.0
+    return (ask_f - bid_f) / mid
+
+
+def is_liquid_quote(
+    bid,
+    ask,
+    oi,
+    *,
+    max_spread_pct: float = 0.03,
+    min_oi: float = 0.0,
+) -> bool:
+    sp = bid_ask_spread_pct(bid, ask)
+    if not sp <= max_spread_pct:
+        return False
+    if _is_nan(oi):
+        return False
+    return float(oi) >= float(min_oi)
+
+
+def filter_liquid_strikes(
+    rows: Iterable[dict],
+    *,
+    max_spread_pct: float = 0.03,
+    min_oi: float = 0.0,
+) -> list[dict]:
+    return [
+        row
+        for row in rows
+        if is_liquid_quote(
+            row.get("bid"),
+            row.get("ask"),
+            row.get("oi", row.get("open_interest")),
+            max_spread_pct=max_spread_pct,
+            min_oi=min_oi,
+        )
+    ]

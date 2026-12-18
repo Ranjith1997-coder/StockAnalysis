@@ -152,6 +152,39 @@ class PCRAnalyser(BaseAnalyzer):
 
     @BaseAnalyzer.both
     @BaseAnalyzer.index_both
+    def analyse_pcr_flow(self, stock: Stock):
+        """I7: intraday volume / turnover PCR vs OI-PCR divergence within +/-5% spot."""
+        try:
+            from lib.fno.flow_pcr import flow_pcr
+            live = getattr(stock, "options_live", None) or {}
+            try:
+                spot = float(getattr(stock, "ltp", 0) or 0)
+            except (TypeError, ValueError):
+                spot = 0.0
+            res = flow_pcr(live, spot)
+            if res.get("vol_pcr") is None:
+                return False
+            try:
+                stock.options_aggregate["pcr_flow"] = res
+            except (AttributeError, TypeError) as exc:
+                logger.debug("[PCR_FLOW] %s aggregate write skipped: %s", stock.stock_symbol, exc)
+            div = res.get("divergence")
+            if not div:
+                return False
+            trend = "BULLISH" if div == "BULLISH" else "BEARISH"
+            FlowTuple = namedtuple("PcrFlow", ["oi_pcr", "vol_pcr", "turnover_pcr", "divergence"])
+            stock.set_analysis(trend, "PCR_FLOW", FlowTuple(
+                oi_pcr=res["oi_pcr"], vol_pcr=res["vol_pcr"],
+                turnover_pcr=res["turnover_pcr"], divergence=div,
+            ))
+            return True
+        except Exception as e:
+            logger.error(f"Error in analyse_pcr_flow for {stock.stock_symbol}: {str(e)}")
+            logger.error(f"Traceback: {traceback.format_exc()}")
+            return False
+
+    @BaseAnalyzer.both
+    @BaseAnalyzer.index_both
     def analyse_pcr_extreme_zones(self, stock: Stock):
         """
         Detect extreme PCR zones that signal potential reversals.

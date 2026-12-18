@@ -687,3 +687,30 @@ class TestResetConstants:
             a = PCRAnalyser()
             a.reset_constants()
             assert PCRAnalyser.PCR_DIVERGENCE_THRESHOLD == 0.35
+
+
+class TestAnalysePcrFlow:
+    def test_i7_volume_oi_divergence_emits_pcr_flow(self):
+        with patch("common.shared.app_ctx", _intraday_ctx()):
+            a = PCRAnalyser()
+            a.reset_constants()
+            s = make_stock()
+            s.ltp = 100.0
+            s._tick_store.options_live = {
+                100.0: {"CE": {"oi": 1000, "volume": 100, "ltp": 10.0},
+                        "PE": {"oi": 1000, "volume": 500, "ltp": 10.0}},
+            }
+            assert a.analyse_pcr_flow(s) is True
+            flow = s.analysis["BULLISH"]["PCR_FLOW"]
+            assert flow.divergence == "BULLISH"
+            assert flow.oi_pcr == 1.0 and flow.vol_pcr == 5.0
+            assert s.options_aggregate["pcr_flow"]["vol_pcr"] == 5.0
+
+    def test_i7_no_live_data_returns_false(self):
+        with patch("common.shared.app_ctx", _intraday_ctx()):
+            a = PCRAnalyser()
+            a.reset_constants()
+            s = make_stock()
+            s.ltp = 100.0
+            s._tick_store.options_live = {}
+            assert a.analyse_pcr_flow(s) is False

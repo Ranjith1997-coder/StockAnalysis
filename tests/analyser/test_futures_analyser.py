@@ -520,3 +520,40 @@ class TestOiBuildupFromOpen:
     def test_flat_session_returns_false(self):
         result, _ = self._run(0.0, 0.0)
         assert result is False
+
+
+class TestI11AndO1Wiring:
+    def test_i11_cost_of_carry_includes_rollover_pct_near_expiry(self):
+        from datetime import date, timedelta
+        curr = _futures_df(3)
+        curr["close"] = 20000.0
+        curr["underlying_price"] = 20050.0
+        curr["oi"] = [1_000_000.0, 1_100_000.0, 1_290_000.0]
+        nxt = pd.DataFrame({"oi": [400_000.0]})
+        s = _stock_with_futures(curr, nxt)
+        expiry = (date.today() + timedelta(days=3)).isoformat()
+        s.zerodha_ctx["futures_mdata"] = {"current": pd.DataFrame({"expiry": [expiry]})}
+        with patch("common.shared.app_ctx", _positional_ctx()):
+            a = FuturesAnalyser()
+            a.reset_constants()
+            assert a.analyse_positional_cost_of_carry(s) is True
+            coc = s.analysis["BEARISH"]["FUTURE_COST_OF_CARRY"]
+            assert coc.action == "BACKWARDATION"
+            assert coc.rollover_pct == pytest.approx(400_000 / (1_290_000 + 400_000) * 100, abs=0.01)
+
+    def test_o1_ob_pressure_requires_30s_sustained_imbalance(self):
+        FuturesAnalyser._ob_pressure_state = {}
+        s = make_stock()
+        s._tick_store.futures_live = {"current": {"depth": {
+            "buy": [{"price": 20000.0, "quantity": 300}],
+            "sell": [{"price": 20000.05, "quantity": 100}],
+        }}}
+        with patch("common.shared.app_ctx", _intraday_ctx()), \
+                patch("time.time", side_effect=[1000.0, 1030.0]):
+            a = FuturesAnalyser()
+            a.reset_constants()
+            assert a.analyse_futures_ob_pressure(s) is False
+            assert a.analyse_futures_ob_pressure(s) is True
+            ob = s.analysis["BULLISH"]["OB_PRESSURE"]
+            assert ob.side == "BUY" and ob.obi_l5 == pytest.approx(0.5)
+            assert ob.microprice_edge > 0

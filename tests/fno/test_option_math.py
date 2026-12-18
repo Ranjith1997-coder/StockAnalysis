@@ -162,3 +162,23 @@ class TestPopGate:
         from lib.fno.option_math import widen_short_strikes
 
         assert widen_short_strikes(24_000, 25_000, 24_500, 50, 0.18, 2 / 365, 0.999) == (24_000, 25_000)
+
+
+def test_i15_bid_ask_spread_pct_and_liquidity():
+    from lib.fno.option_math import (
+        bid_ask_spread_pct,
+        filter_liquid_strikes,
+        is_liquid_quote,
+    )
+
+    assert bid_ask_spread_pct(100.0, 102.0) == pytest.approx(2.0 / 101.0)
+    assert bid_ask_spread_pct(0.0, 1.0) == float("inf")
+    assert bid_ask_spread_pct(101.0, 100.0) == float("inf")
+    assert is_liquid_quote(100.0, 102.0, oi=1000, max_spread_pct=0.03, min_oi=500) is True
+    assert is_liquid_quote(100.0, 105.0, oi=1000, max_spread_pct=0.03, min_oi=500) is False
+    assert is_liquid_quote(100.0, 102.0, oi=100, max_spread_pct=0.03, min_oi=500) is False
+    rows = [
+        {"strike": 100, "bid": 100.0, "ask": 102.0, "oi": 1000},
+        {"strike": 110, "bid": 10.0, "ask": 12.0, "oi": 20},
+    ]
+    assert [r["strike"] for r in filter_liquid_strikes(rows, min_oi=500)] == [100]

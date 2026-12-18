@@ -1298,9 +1298,20 @@ class FuturesAnalyser(BaseAnalyzer):
             if not action:
                 return False
 
+            rollover_pct = None
+            try:
+                from lib.fno.futures_basis import in_rollover_window, rollover_pct as _roll_pct
+                fut_next = zerodha_ctx["futures_data"]["next"]
+                if in_rollover_window(days_to_expiry) and fut_next is not None and not fut_next.empty:
+                    curr_oi = float(fut["oi"].iloc[-1] or 0)
+                    next_oi = float(fut_next["oi"].iloc[-1] or 0)
+                    rp = _roll_pct(curr_oi, next_oi)
+                    rollover_pct = round(rp, 2) if rp is not None else None
+            except (KeyError, AttributeError, TypeError, ValueError) as exc:
+                logger.debug("[FUT_COC] %s rollover_pct skipped: %s", stock.stock_symbol, exc)
             COCTuple = namedtuple("FuturesCostOfCarry", [
                 "action", "basis_pct", "basis_5d_mean",
-                "basis_trend", "ann_coc", "days_to_expiry",
+                "basis_trend", "ann_coc", "days_to_expiry", "rollover_pct",
             ])
             result = COCTuple(
                 action=action,
@@ -1309,6 +1320,7 @@ class FuturesAnalyser(BaseAnalyzer):
                 basis_trend=round(basis_trend, 3),
                 ann_coc=round(ann_coc, 2) if ann_coc is not None else None,
                 days_to_expiry=days_to_expiry,
+                rollover_pct=rollover_pct,
             )
             stock.set_analysis(sentiment, "FUTURE_COST_OF_CARRY", result)
             logger.info(
@@ -1414,6 +1426,49 @@ class FuturesAnalyser(BaseAnalyzer):
 
         except Exception as e:
             logger.error(f"Error in analyse_positional_rollover_pressure for {stock.stock_symbol}: {e}")
+            logger.error(traceback.format_exc())
+            return False
+
+    _ob_pressure_state: dict = {}
+
+    @BaseAnalyzer.both
+    @BaseAnalyzer.index_both
+    def analyse_futures_ob_pressure(self, stock: Stock):
+        """O1: emit OB_PRESSURE when |OBI_L5| > 0.3 sustained >= 30 s."""
+        try:
+            import time as _time
+            from lib.fno.orderbook import microprice, order_book_imbalance, sustained_ob_pressure
+            fut = (stock.futures_live or {}).get("current") or {}
+            depth = fut.get("depth")
+            if not isinstance(depth, dict):
+                return False
+            obi_l1, obi_l5 = order_book_imbalance(depth)
+            buy = (depth.get("buy") or [{}])[0]
+            sell = (depth.get("sell") or [{}])[0]
+            mp = microprice(
+                buy.get("price", fut.get("bid", 0)),
+                sell.get("price", fut.get("ask", 0)),
+                buy.get("quantity", 0),
+                sell.get("quantity", 0),
+            )
+            payload, state = sustained_ob_pressure(
+                FuturesAnalyser._ob_pressure_state.get(stock.stock_symbol),
+                obi_l5, _time.time(),
+            )
+            FuturesAnalyser._ob_pressure_state[stock.stock_symbol] = state
+            if payload is None:
+                return False
+            OBTuple = namedtuple("OBPressure", ["obi_l1", "obi_l5", "microprice_edge", "side"])
+            trend = "BULLISH" if payload["side"] == "BUY" else "BEARISH"
+            stock.set_analysis(trend, "OB_PRESSURE", OBTuple(
+                obi_l1=round(obi_l1, 4) if obi_l1 is not None else None,
+                obi_l5=round(obi_l5, 4),
+                microprice_edge=round(mp["edge_ticks"], 3) if mp["edge_ticks"] is not None else None,
+                side=payload["side"],
+            ))
+            return True
+        except Exception as e:
+            logger.error(f"Error in analyse_futures_ob_pressure for {stock.stock_symbol}: {e}")
             logger.error(traceback.format_exc())
             return False
 
