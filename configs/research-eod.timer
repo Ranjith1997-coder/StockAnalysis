@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily EOD warehouse append (18:30 IST, Mon-Fri)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 18:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

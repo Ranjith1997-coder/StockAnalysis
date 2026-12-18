@@ -1,0 +1,10 @@
+[Unit]
+Description=StockAnalysis daily EOD warehouse append (DAT-5)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/hacker/StockAnalysis
+Environment=PYTHONPATH=/home/hacker/StockAnalysis
+ExecStart=/home/hacker/StockAnalysis/.venv/bin/python -m tools.eod_warehouse.daily
+Nice=10

@@ -142,3 +142,26 @@ def test_backfill_dry_run_touches_nothing(tmp_path):
     assert stats["would_write"] == {"options": 5, "indices": 5}
     assert stats["written"] == {"options": 0, "indices": 0}
     assert not (tmp_path / "options").exists()
+
+
+def test_daily_covers_two_day_lookback(monkeypatch):
+    from datetime import date as real_date
+
+    from tools.eod_warehouse import daily
+
+    captured = {}
+
+    class _FakeDate(real_date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 18)
+
+    def fake_backfill(start, end, **kwargs):
+        captured["start"], captured["end"], captured["kwargs"] = start, end, kwargs
+        return {"written": {"options": 0, "indices": 0}}
+
+    monkeypatch.setattr(daily, "date", _FakeDate)
+    monkeypatch.setattr(daily, "backfill", fake_backfill)
+    assert daily.main() == 0
+    assert captured["start"] == real_date(2026, 12, 16)
+    assert captured["end"] == real_date(2026, 12, 18)

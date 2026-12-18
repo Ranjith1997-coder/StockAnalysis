@@ -140,6 +140,7 @@ def sync_unit_files():
         + list((REPO_ROOT / "configs").glob("research-archive.*"))
         + list((REPO_ROOT / "configs").glob("research-backup.*"))
         + list((REPO_ROOT / "configs").glob("research-shadow.*"))
+        + list((REPO_ROOT / "configs").glob("research-eod.*"))
     )
     installed = {
         os.path.basename(p)
