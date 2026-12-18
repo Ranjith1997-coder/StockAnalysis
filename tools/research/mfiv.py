@@ -48,7 +48,7 @@ def compute_mfiv_slice(df_exp: pd.DataFrame, spot: float, T_years: float,
     dte_cal = T_years * 365.0
     min_vol, min_oi = _min_gates(dte_cal, tier)
     min_wings = 4 if tier >= 2 else 5
-    if symbol == "SENSEX" and dte_cal > 16 and tier == 1:
+    if symbol == "SENSEX" and dte_cal > 7 and tier == 1:
         min_vol, min_oi, min_wings = 3, 15, 4
     major_step = 500.0 if symbol == "SENSEX" else 100.0
     piv = df_exp.pivot_table(index="strike", columns="option_type",
@@ -260,6 +260,10 @@ def build_mfiv_history(options: pd.DataFrame, indices: pd.DataFrame | None = Non
     fut = options[(options["symbol"].isin(symbols)) & (options["instrument"] == "FUT")][["date", "symbol", "expiry", "close"]]
     fut = fut.dropna().groupby(["date", "symbol", "expiry"])["close"].median()
     fut_keys = set(fut.index)
+    # Monthly expiry = latest option expiry in its (symbol, year-month); BSE lists
+    # futures on weeklies too, so futures alone cannot tag monthlies.
+    opt_m = opt.assign(_ym=opt["expiry"].str[:7])
+    month_max = opt_m.groupby(["symbol", "_ym"])["expiry"].max().to_dict()
 
     idx_close = {}
     if indices is not None and not indices.empty:
@@ -279,7 +283,7 @@ def build_mfiv_history(options: pd.DataFrame, indices: pd.DataFrame | None = Non
             if spot <= 0:
                 continue
             same_fut = fut.get((day, sym, expiry))
-            is_monthly = (day, sym, expiry) in fut_keys
+            is_monthly = ((day, sym, expiry) in fut_keys) or (month_max.get((sym, str(expiry)[:7])) == expiry)
             res = None
             tiers = (1,) if day >= "2021-01-01" else (1, 2, 3)
             for tier in tiers:
