@@ -83,7 +83,12 @@ def test_latest_signals_parsing(tmp_path):
     redis = FakeRedis()
     ts = NOW.timestamp()
     redis.xranges["analysis:results"] = [
-        ("100-0", _analysis_fields("NIFTY", "intraday", {"total_score": 120.5, "priority": "HIGH", "priority_value": 2}, ts)),
+        ("100-0", _analysis_fields("NIFTY", "intraday", {
+            "total_score": 120.5, "priority": "HIGH", "priority_value": 2,
+            "base_score": 100.0, "alignment_bonus": 20.5,
+            "dominant_sentiment": "BEARISH", "confidence_pct": 75.0,
+            "signal_alignment": "MIXED",
+        }, ts)),
         ("99-0", _analysis_fields("NIFTY", "intraday", {"total_score": 50.0, "priority": "LOW"}, ts - 60)),
         ("98-0", {"symbol": "NIFTY", "mode": "intraday", "score_result_json": "{}", "analysis_json": "{}"}),
         ("97-0", {"symbol": "INDIA_VIX", "mode": "intraday", "score_result_json": json.dumps({"total_score": 1})}),
@@ -94,6 +99,9 @@ def test_latest_signals_parsing(tmp_path):
     by = {(i["symbol"], i["mode"]): i for i in data["items"]}
     nifty = by[("NIFTY", "intraday")]
     assert nifty["total_score"] == 120.5 and nifty["priority"] == "HIGH"
+    assert nifty["dominant_sentiment"] == "BEARISH" and nifty["confidence_pct"] == 75.0
+    assert nifty["base_score"] == 100.0 and nifty["alignment_bonus"] == 20.5
+    assert nifty["signal_alignment"] == "MIXED"
     assert nifty["ts"].startswith("2026-12-17T15:35:00")
     assert "[HIGH] NIFTY signal" in nifty["message_text"]
     assert nifty["categories"]["BULLISH"] == ["GEX_WALL", "OI_WALL"]

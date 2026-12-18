@@ -2722,6 +2722,280 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
   )
 }
 
+const SIGNAL_FACTOR_LABELS: Record<string, string> = {
+  OI_BUILDUP: 'OI Buildup',
+  OI_WALL: 'OI Wall',
+  GEX_WALL: 'GEX Wall',
+  GEX_WALL_BREACH: 'GEX Wall Breach',
+  GEX_REGIME: 'GEX Regime',
+  GEX_IMBALANCE: 'GEX Imbalance',
+  OI_INTRADAY_TREND: 'OI Intraday Trend',
+  PCR_REVERSAL: 'PCR Reversal',
+  PCR_BIAS: 'PCR Bias',
+  PCR_EXTREME: 'PCR Extreme',
+  EXPECTED_MOVE: 'Expected Move',
+  IV_CONTEXT: 'IV Context',
+  IV_RANK: 'IV Rank',
+  IV_RANK_EXTREME: 'IV Rank Extreme',
+  IV_PREMIUM: 'IV Premium',
+  OI_SUPPORT_RESISTANCE: 'OI S/R',
+  POP_LADDER: 'POP Ladder',
+  TERM_STRUCTURE: 'Term Structure',
+  VIX_REGIME: 'VIX Regime',
+  MAX_PAIN: 'Max Pain',
+  MAX_PAIN_ALIGNMENT: 'Max Pain Alignment',
+  RANGE_BOUND_SETUP: 'Range Bound Setup',
+  SKEW_FADE_SETUP: 'Skew Fade',
+  GAMMA_TRAP: 'Gamma Trap',
+}
+
+type SignalBucketKey = 'BULLISH' | 'BEARISH' | 'NEUTRAL'
+interface SignalFactor { name: string; label: string; weight: number }
+
+function prettySignalFactor(name: string): string {
+  if (SIGNAL_FACTOR_LABELS[name]) return SIGNAL_FACTOR_LABELS[name]
+  return name.toLowerCase().split('_').map((part) => part ? part[0].toUpperCase() + part.slice(1) : part).join(' ')
+}
+
+function signalFactorGroups(it: Json): Record<SignalBucketKey, SignalFactor[]> {
+  const breakdown = (it.breakdown && typeof it.breakdown === 'object') ? it.breakdown as Record<string, number> : {}
+  const categories = (it.categories && typeof it.categories === 'object') ? it.categories as Record<string, string[]> : {}
+  const groups: Record<SignalBucketKey, SignalFactor[]> = { BULLISH: [], BEARISH: [], NEUTRAL: [] }
+  for (const bucket of ['BULLISH', 'BEARISH', 'NEUTRAL'] as SignalBucketKey[]) {
+    const weights = new Map<string, number>()
+    for (const [key, value] of Object.entries(breakdown)) {
+      const idx = key.indexOf(':')
+      if (idx <= 0) continue
+      if (key.slice(0, idx).toUpperCase() !== bucket) continue
+      const name = key.slice(idx + 1)
+      weights.set(name, (weights.get(name) || 0) + (Number(value) || 0))
+    }
+    const names = new Set<string>([...(categories[bucket] || []), ...weights.keys()])
+    groups[bucket] = Array.from(names)
+      .map((name) => ({ name, label: prettySignalFactor(name), weight: weights.get(name) || 0 }))
+      .sort((a, b) => b.weight - a.weight || a.label.localeCompare(b.label))
+  }
+  return groups
+}
+
+function setupFromSignalObject(setupKey: string, value: any): AlertSetup | null {
+  const raw = Array.isArray(value) ? value[0] : value
+  if (!raw || typeof raw !== 'object') return null
+  const triggers = (raw.triggers && typeof raw.triggers === 'object') ? raw.triggers as Record<string, string> : {}
+  if (setupKey === 'RANGE_BOUND_SETUP') {
+    const detail = Array.isArray(raw.conditions_detail) ? raw.conditions_detail.map(String) : []
+    const spec: [string, string, string][] = [
+      ['OVERPRICED_VOL', 'IV overpriced', 'R1 IV'],
+      ['CEILING_AND_FLOOR', 'OI walls', 'R2 OI Walls'],
+      ['NEUTRAL_MOMENTUM', 'Neutral momentum', 'R3 Momentum'],
+      ['NO_INSTIT_PUSH', 'No institutional push', 'R4 Futures'],
+      ['MAX_PAIN_MAGNET', 'Max pain magnet', 'R5 MaxPain'],
+      ['GEX_POSITIVE_REGIME', 'GEX positive regime', 'R6 GEX'],
+    ]
+    const conditions = spec.map(([key, label, trigger]) => {
+      const passed = detail.length > 0 ? detail.includes(key) : Boolean(triggers[trigger])
+      return { label, passed, metric: triggers[trigger] || (passed ? undefined : 'not confirmed') }
+    })
+    const floor = Number(raw.put_wall_strike)
+    const ceiling = Number(raw.call_wall_strike)
+    const hasFloor = Number.isFinite(floor) && floor > 0
+    const hasCeiling = Number.isFinite(ceiling) && ceiling > 0
+    const dev = Number(raw.max_pain_dev_pct)
+    const box: AlertBox | undefined = (hasFloor || hasCeiling) ? {
+      floor: hasFloor ? floor : undefined,
+      ceiling: hasCeiling ? ceiling : undefined,
+      widthPct: hasFloor && hasCeiling ? ((ceiling - floor) / floor) * 100 : undefined,
+      maxPainDevPct: Number.isFinite(dev) ? dev : undefined,
+    } : undefined
+    return {
+      type: setupKey,
+      title: `RANGE PREMIUM — ${String(raw.setup_type || '').toUpperCase() === 'STRANGLE' ? 'Strangle' : 'Iron Condor'}`,
+      conditionsMet: Number(raw.conditions_met ?? conditions.filter((c) => c.passed).length),
+      conditionsTotal: 6,
+      conditions,
+      box,
+      mode: raw.mode ? String(raw.mode) : null,
+    }
+  }
+  if (setupKey === 'GAMMA_TRAP') {
+    const detail = Array.isArray(raw.conditions_detail) ? raw.conditions_detail.map(String) : []
+    const spec: [string, string, string][] = [
+      ['G1 Wall Breach', 'Wall Breach', 'G1 Wall Breach'],
+      ['G2 Volume', 'Volume', 'G2 Volume'],
+      ['G3 Futures', 'Futures', 'G3 Futures'],
+      ['G4 IV Spike', 'IV Spike', 'G4 IV Spike'],
+    ]
+    const conditions = spec.map(([detailKey, label, trigger]) => {
+      const passed = detail.length > 0 ? detail.some((d: string) => d.includes(detailKey)) : Boolean(triggers[trigger])
+      return { label, passed, metric: triggers[trigger] || (passed ? undefined : 'not detected') }
+    })
+    return {
+      type: setupKey,
+      title: 'GAMMA TRAP — CLOSE SHORTS NOW',
+      conditionsMet: Number(raw.conditions_met ?? conditions.filter((c) => c.passed).length),
+      conditionsTotal: 4,
+      conditions,
+      direction: raw.direction ? String(raw.direction).toUpperCase() : null,
+      mode: raw.mode ? String(raw.mode) : null,
+    }
+  }
+  if (setupKey === 'SKEW_FADE_SETUP') {
+    const spec: [string, string][] = [
+      ['S1 Exhaustion', 'Exhaustion'],
+      ['S2 SR Wall', 'SR wall'],
+      ['S3 PCR Trap', 'PCR trap'],
+    ]
+    const conditions = spec.map(([trigger, label]) => {
+      const metric = triggers[trigger]
+      return { label, passed: Boolean(metric), metric: metric || undefined }
+    })
+    const fadeDirection = raw.fade_direction ? String(raw.fade_direction).toUpperCase() : null
+    return {
+      type: setupKey,
+      title: `SKEW FADE — ${fadeDirection || ''} CREDIT SPREAD`.trim(),
+      conditionsMet: Number(raw.conditions_met ?? conditions.filter((c) => c.passed).length),
+      conditionsTotal: 3,
+      conditions,
+      direction: fadeDirection,
+      tradeLine: fadeDirection && raw.panic_direction
+        ? `Sell ${String(raw.panic_direction).toLowerCase()} side → ${fadeDirection} credit spread`
+        : null,
+      mode: raw.mode ? String(raw.mode) : null,
+    }
+  }
+  return null
+}
+
+function signalSetupCard(it: Json): AlertSetup | null {
+  const setups = (it.setups && typeof it.setups === 'object') ? it.setups as Json : {}
+  const keys = Object.keys(setups)
+  if (keys.length === 0) return null
+  const setupKey = keys.find((k) => ['RANGE_BOUND_SETUP', 'GAMMA_TRAP', 'SKEW_FADE_SETUP'].includes(k)) || keys[0]
+  const message = String(it.message_text || '')
+  if (message) {
+    const parsed = parseAlertContent({
+      symbol: it.symbol, title: message.split('\n')[0] || '', body_text: message, setup: setupKey,
+    })
+    if (parsed.setupCard) return parsed.setupCard
+  }
+  return setupFromSignalObject(setupKey, setups[setupKey])
+}
+
+function SignalBucket({ bucket, factors }: { bucket: SignalBucketKey; factors: SignalFactor[] }) {
+  const box = bucket === 'BULLISH'
+    ? 'border-emerald-500/20 bg-emerald-500/5'
+    : bucket === 'BEARISH'
+      ? 'border-rose-500/20 bg-rose-500/5'
+      : 'border-slate-700/60 bg-slate-950/40'
+  const text = bucket === 'BULLISH' ? 'text-emerald-300' : bucket === 'BEARISH' ? 'text-rose-300' : 'text-slate-400'
+  return (
+    <div className={`rounded border p-2 ${box}`}>
+      <div className="mb-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider">
+        <span className={text}>{bucket}</span>
+        <span className="text-slate-500">{factors.length}</span>
+      </div>
+      {factors.length === 0 ? <div className="text-[11px] text-slate-500">No factors</div> : (
+        <div className="space-y-0.5">
+          {factors.map((f) => (
+            <div key={f.name} className="flex items-center justify-between gap-2 border-t border-slate-800/60 pt-0.5 first:border-t-0 first:pt-0">
+              <span className="truncate text-[11px] text-slate-200" title={f.name}>{f.label}</span>
+              {f.weight > 0 && <span className="shrink-0 font-mono text-[10px] text-slate-400">{fmtNum(f.weight, 0)}</span>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function SignalCard({ it }: { it: Json }) {
+  const setupCard = useMemo(() => signalSetupCard(it), [it])
+  const groups = useMemo(() => signalFactorGroups(it), [it])
+  const priority = String(it.priority || 'INFO')
+  const isRangeSetup = setupCard?.type === 'RANGE_BOUND_SETUP'
+  const bullWeight = groups.BULLISH.reduce((sum, f) => sum + f.weight, 0)
+  const bearWeight = groups.BEARISH.reduce((sum, f) => sum + f.weight, 0)
+  const derivedDirection = bullWeight > bearWeight ? 'BULLISH' : bearWeight > bullWeight ? 'BEARISH' : 'NEUTRAL'
+  const direction = isRangeSetup ? null : (setupCard?.direction || (it.dominant_sentiment ? String(it.dominant_sentiment).toUpperCase() : derivedDirection))
+  const convictionRaw = it.confidence_pct != null ? Number(it.confidence_pct) : null
+  const conviction = convictionRaw !== null && Number.isFinite(convictionRaw)
+    ? convictionRaw
+    : (bullWeight + bearWeight > 0 && direction !== 'NEUTRAL' ? ((direction === 'BULLISH' ? bullWeight : bearWeight) / (bullWeight + bearWeight)) * 100 : null)
+  const directionTone = direction === 'BULLISH'
+    ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
+    : direction === 'BEARISH'
+      ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+      : 'bg-slate-600/20 text-slate-300 ring-slate-600/40'
+  const shadow = it.shadow && typeof it.shadow === 'object' ? it.shadow as Json : null
+  const activeScore = it.total_score != null ? Number(it.total_score) : null
+  const shadowScore = shadow?.total_score != null ? Number(shadow.total_score) : null
+  const shadowDelta = activeScore !== null && shadowScore !== null ? shadowScore - activeScore : null
+  const breakdownCount = it.breakdown && typeof it.breakdown === 'object' ? Object.keys(it.breakdown as Json).length : 0
+  return (
+    <Card title={`${String(it.symbol)} · ${String(it.mode)}`} right={
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <Pill className={alertPriorityClass(priority)}>{priority}</Pill>
+        {it.weights_version !== null && it.weights_version !== undefined && (
+          <Pill className="bg-slate-600/20 text-slate-300 ring-slate-600/40">weights v{String(it.weights_version)}</Pill>
+        )}
+        <span className="text-slate-500">{it.ts ? fmtIst(String(it.ts)) : '—'}</span>
+      </div>
+    }>
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex items-baseline gap-1.5">
+          <span className="font-mono text-2xl font-semibold text-slate-100">{fmtNum(activeScore, 1)}</span>
+          <span className="text-[10px] uppercase tracking-wide text-slate-500">score</span>
+        </div>
+        {isRangeSetup ? (
+          <Pill className="bg-sky-500/15 text-sky-300 ring-sky-500/30">Neutral · Range premium</Pill>
+        ) : direction && <Pill className={directionTone}>{direction}</Pill>}
+        {!isRangeSetup && conviction !== null && <span className="text-xs text-slate-400">{fmtNum(conviction, 1)}% conviction</span>}
+        {!isRangeSetup && it.signal_alignment && <span className="text-[11px] text-slate-500">{String(it.signal_alignment)}</span>}
+        {it.trend_found ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">trend found</Pill> : null}
+        {!isRangeSetup && it.base_score != null && (
+          <span className="text-[11px] text-slate-500">
+            base {fmtNum(it.base_score, 1)}
+            {Number(it.alignment_bonus) > 0 ? ` · +${fmtNum(it.alignment_bonus, 1)} alignment` : ''}
+          </span>
+        )}
+      </div>
+      {!isRangeSetup && conviction !== null && (
+        <div className="mt-1.5 h-1.5 w-full max-w-md overflow-hidden rounded bg-slate-800">
+          <div className={direction === 'BULLISH' ? 'h-1.5 rounded bg-emerald-500' : direction === 'BEARISH' ? 'h-1.5 rounded bg-rose-500' : 'h-1.5 rounded bg-slate-400'}
+            style={{ width: `${Math.max(0, Math.min(100, conviction))}%` }} />
+        </div>
+      )}
+      {setupCard && <SetupCardView setup={setupCard} />}
+      <div className="mt-3 grid gap-3 lg:grid-cols-3">
+        {(['BULLISH', 'BEARISH', 'NEUTRAL'] as SignalBucketKey[]).map((bucket) => (
+          <SignalBucket key={bucket} bucket={bucket} factors={groups[bucket]} />
+        ))}
+      </div>
+      {shadow && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded border border-violet-500/25 bg-violet-500/5 px-2 py-1.5 text-xs text-violet-200">
+          <span className="text-[10px] font-semibold uppercase tracking-wider">Shadow weights v{String(shadow.source_version ?? 0)}</span>
+          <span className="font-mono">score {fmtNum(shadowScore, 1)}</span>
+          {shadowDelta !== null && (
+            <span className={shadowDelta >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+              {shadowDelta >= 0 ? '▲' : '▼'} {fmtNum(Math.abs(shadowDelta), 1)} vs active
+            </span>
+          )}
+          {shadow.priority && <Pill className={alertPriorityClass(String(shadow.priority))}>{String(shadow.priority)}</Pill>}
+        </div>
+      )}
+      {it.message_text && (
+        <details className="mt-2 text-xs text-slate-400">
+          <summary className="cursor-pointer">Raw analysis message{setupCard ? ' · setup text' : ''}</summary>
+          <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap rounded bg-slate-950 p-2 text-[11px] text-slate-400">{String(it.message_text)}</pre>
+        </details>
+      )}
+      {breakdownCount > 0 && (
+        <div className="mt-1 text-[11px] text-slate-500">{breakdownCount} scored contributors · factors shown above sorted by weight</div>
+      )}
+    </Card>
+  )
+}
+
 function SignalsPage({ onAuthFail }: { onAuthFail: () => void }) {
   const [data, setData] = useState<Json | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -2740,59 +3014,26 @@ function SignalsPage({ onAuthFail }: { onAuthFail: () => void }) {
     return () => window.clearInterval(t)
   }, [load])
   const items = (data?.items as Json[] | undefined) ?? []
+  const orderedItems = useMemo(() => {
+    const rank: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 }
+    return [...items].sort((a: Json, b: Json) => {
+      const pa = rank[String(a.priority || '').toUpperCase()] ?? 9
+      const pb = rank[String(b.priority || '').toUpperCase()] ?? 9
+      if (pa !== pb) return pa - pb
+      return Number(b.total_score ?? 0) - Number(a.total_score ?? 0)
+    })
+  }, [items])
   return (
     <div className="space-y-4">
       <ErrorBanner error={error} />
-      {items.length === 0 ? (
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+        <span>Current scoring state per index/mode — alerts for triggered events live in the Alerts tab.</span>
+        <button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800">Refresh</button>
+      </div>
+      {orderedItems.length === 0 ? (
         <div className="text-sm text-slate-500">No scored index results in the analysis stream yet (live results appear during the session).</div>
-      ) : items.map((it: Json, idx: number) => (
-        <Card key={`${String(it.symbol)}-${String(it.mode)}-${idx}`} title={`${String(it.symbol)} · ${String(it.mode)}`} right={
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <Pill className={alertPriorityClass(String(it.priority || 'INFO'))}>{String(it.priority || 'INFO')}</Pill>
-            <span className="text-slate-400">score <b className="text-slate-200">{fmtNum(it.total_score, 1)}</b></span>
-            {it.trend_found ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">trend</Pill> : null}
-            {it.weights_version ? <Pill className="bg-slate-600/20 text-slate-300 ring-slate-600/40">weights v{String(it.weights_version)}</Pill> : null}
-            <span className="text-slate-500">{fmtIst(String(it.ts))}</span>
-          </div>
-        }>
-          <div className="mb-2 flex flex-wrap gap-3 text-xs">
-            {['BULLISH', 'BEARISH', 'NEUTRAL'].map((bucket) => {
-              const names = ((it.categories as Json | undefined)?.[bucket] as string[] | undefined) ?? []
-              if (names.length === 0) return null
-              return (
-                <div key={bucket} className="flex flex-wrap items-center gap-1">
-                  <span className={`text-[10px] uppercase tracking-wide ${bucket === 'BULLISH' ? 'text-emerald-400' : bucket === 'BEARISH' ? 'text-rose-400' : 'text-slate-400'}`}>{bucket}</span>
-                  {names.map((n) => <span key={n} className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">{n}</span>)}
-                </div>
-              )
-            })}
-          </div>
-          {it.shadow && typeof it.shadow === 'object' && (
-            <div className="mb-2 text-xs text-violet-300">
-              Shadow: score <b>{fmtNum((it.shadow as Json).total_score, 1)}</b> · {(it.shadow as Json).priority} (source v{String((it.shadow as Json).source_version ?? 0)})
-            </div>
-          )}
-          <div className="whitespace-pre-wrap text-xs text-slate-300">{String(it.message_text || '')}</div>
-          {it.breakdown && Object.keys(it.breakdown as Json).length > 0 && (
-            <details className="mt-2 text-xs text-slate-400">
-              <summary className="cursor-pointer">Score breakdown ({Object.keys(it.breakdown as Json).length} contributors)</summary>
-              <div className="mt-1 grid gap-1 md:grid-cols-2">
-                {Object.entries(it.breakdown as Record<string, number>).sort((a, b) => b[1] - a[1]).slice(0, 20).map(([k, v]) => (
-                  <div key={k} className="flex items-center justify-between gap-2 rounded bg-slate-950 px-2 py-0.5">
-                    <span className="truncate text-slate-300">{k}</span>
-                    <span className="font-mono text-slate-200">{fmtNum(v, 1)}</span>
-                  </div>
-                ))}
-              </div>
-            </details>
-          )}
-          {it.setups && Object.keys(it.setups as Json).length > 0 && (
-            <details className="mt-2 text-xs text-slate-400">
-              <summary className="cursor-pointer">Setup criteria ({Object.keys(it.setups as Json).join(', ')})</summary>
-              <pre className="mt-1 max-h-56 overflow-auto rounded bg-slate-950 p-2 text-[10px]">{JSON.stringify(it.setups, null, 2)}</pre>
-            </details>
-          )}
-        </Card>
+      ) : orderedItems.map((it: Json, idx: number) => (
+        <SignalCard key={`${String(it.symbol)}-${String(it.mode)}-${idx}`} it={it} />
       ))}
     </div>
   )
