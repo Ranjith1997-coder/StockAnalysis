@@ -129,6 +129,16 @@ def test_ops_telegram_uses_only_ops_chat(monkeypatch):
     assert calls[0][2].startswith("🚨 ")
 
 
+def test_legacy_dispatch_never_uses_trading_telegram_bots(monkeypatch):
+    monkeypatch.setattr(notif_main, "NOTIFICATION_CHANNEL", "telegram")
+    monkeypatch.setattr(notif_main, "_send_telegram",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("legacy Telegram bot used")))
+    assert notif_main.dispatch_notification(
+        {"chat_type": "intraday", "message": "RSI signal"}) is False
+    assert notif_main.dispatch_notification(
+        {"chat_type": "positional", "message": "52W report"}) is False
+
+
 def test_hub_handle_job_routes_by_mode(tmp_path):
     store = AlertStore(tmp_path / "alerts.db")
     sent = []

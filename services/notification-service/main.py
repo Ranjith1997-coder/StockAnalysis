@@ -1,21 +1,14 @@
 """
-Notification Service — consumes notification jobs from Redis and sends them
-to Telegram / Discord with retry logic.
+Notification Service — alert hub (dashboard inbox) + ops-only Telegram.
+
+Consumes notification jobs from Redis, stores structured alerts in alerts.db
+(dashboard Alerts tab), publishes alerts:new, and forwards ONLY system/ops
+CRITICAL/HIGH or ops action_required notifications to the single ops Telegram
+channel ("Stock Notification Channel"). Trading/signal/positional/paper/session
+alerts are dashboard-only.
 
 Reads from stream: notification:jobs
 Uses consumer group: notifier
-
-Message format:
-    {
-        "chat_type": "intraday" | "positional" | "live_options",
-        "message": "formatted HTML text",
-        "parse_mode": "HTML" | None,
-        "message_type": "analysis_result" | "startup" | "shutdown" | "report" | "crash" | "stale_data",
-        "symbol": "RELIANCE" | None,         # optional, for logging
-        "priority": "HIGH" | "CRITICAL" | None,
-        "timestamp": "2026-06-27T12:00:00",
-    }
-
 On failure: dead-letter to notification:dead after 3 retries.
 """
 
@@ -38,9 +31,6 @@ from lib.logging_util import get_logger
 logger = get_logger("notification-service")
 from lib.alerts import AlertStore, classify_alert, decide_telegram_forward, process_job
 from common.constants import (
-    TELEGRAM_INTRADAY_CHAT_ID, TELEGRAM_INTRADAY_TOKEN,
-    TELEGRAM_POSITIONAL_CHAT_ID, TELEGRAM_POSITIONAL_TOKEN,
-    TELEGRAM_LIVE_OPTIONS_TOKEN, TELEGRAM_LIVE_OPTIONS_CHAT_ID,
     TELEGRAM_URL,
     NOTIFICATION_CHANNEL,
     DISCORD_INTRADAY_WEBHOOK_URL,
@@ -135,14 +125,11 @@ def _send_telegram(token: str, chat_id: str, message: str, parse_mode: str | Non
 # ═══════════════════════════════════════════════════════════════════════════
 
 def dispatch_notification(job: dict) -> bool:
-    """
-    Route a notification job to the correct channel(s).
+    """Legacy Discord dispatch only.
 
-    Args:
-        job: dict with keys: chat_type, message, parse_mode (optional)
-
-    Returns:
-        True if sent successfully to at least one channel
+    Telegram routing is strictly ops-only via ``_send_alert_to_telegram`` to the
+    single ops channel; legacy intraday/positional/live-options bot tokens are
+    never used for alerts.
     """
     chat_type = job.get("chat_type", "intraday")
     message = job.get("message", "")
@@ -152,30 +139,15 @@ def dispatch_notification(job: dict) -> bool:
     if parse_mode and parse_mode.upper() == "HTML":
         message = _sanitize_html(message)
 
-    channel = NOTIFICATION_CHANNEL.lower()
-    sent_any = False
-
-    if channel in ("discord", "both"):
+    if NOTIFICATION_CHANNEL.lower() in ("discord", "both"):
         webhook_map = {
             "intraday": DISCORD_INTRADAY_WEBHOOK_URL,
             "positional": DISCORD_POSITIONAL_WEBHOOK_URL,
             "live_options": DISCORD_LIVE_OPTIONS_WEBHOOK_URL,
         }
         webhook = webhook_map.get(chat_type)
-        if _send_discord(webhook, message, parse_mode):
-            sent_any = True
-
-    if channel in ("telegram", "both"):
-        token_map = {
-            "intraday": (TELEGRAM_INTRADAY_TOKEN, TELEGRAM_INTRADAY_CHAT_ID),
-            "positional": (TELEGRAM_POSITIONAL_TOKEN, TELEGRAM_POSITIONAL_CHAT_ID),
-            "live_options": (TELEGRAM_LIVE_OPTIONS_TOKEN, TELEGRAM_LIVE_OPTIONS_CHAT_ID),
-        }
-        token, chat_id = token_map.get(chat_type, ("", ""))
-        if _send_telegram(token, chat_id, message, parse_mode):
-            sent_any = True
-
-    return sent_any
+        return _send_discord(webhook, message, parse_mode)
+    return False
 
 
 def _send_alert_to_telegram(alert: dict, job: dict) -> tuple[bool, str]:
