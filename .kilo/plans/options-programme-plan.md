@@ -203,6 +203,14 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (night) — **Research H-001 built and rejected**: `tools/research/eod_iv.py`
+  (parity forward, Black-76 ATM IV, CM 7/14/30/60; 731 days → medians NIFTY 13.54 /
+  BANKNIFTY 15.47), `vol_forecast.py` (HAR-RV walk-forward, QLIKE/DM), `vrp_study.py`
+  (VRP_t = CM30 IV − HAR-21 forecast vs ex-post seller edge). Result: HAR not better than
+  MA21; VRP→ex-post IC 0.16/0.03; z>0 gate ex-post +0.50/−2.65 pt vs z<=0 +1.20/+0.51
+  (inverted for BANKNIFTY). 2025 seller edge +2.3/+2.5 pt, 2026 −0.5/−2.6 pt. No monotone
+  quintiles. Registered in `research/registry.yaml`; report `docs/research/2026-12-18-vrp-validation.md`.
+  Next (H-002 draft): range-based/log-RV HAR-X with IV, then regime-conditioned VRP gate.
 - 2026-12-18 (late) — **F&O stock universe refresh fixed**:
   `scripts/stock_derivative_list.py` now derives the option-supported stock
   universe directly from the live Zerodha instruments dump (NFO/BFO option

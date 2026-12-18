@@ -1,0 +1,27 @@
+# Research registry — every hypothesis is frozen and logged before testing.
+# See docs/institutional-roadmap.md §13 (validation & governance).
+
+hypotheses:
+  - id: H-001
+    date: 2026-12-18
+    title: "VRP gate: sell volatility when CM30 IV minus HAR-RV forecast is elevated"
+    data: "DAT-5 EOD warehouse 2024-01-01..2026-12-18 (effective panel 2025-01-07..2026-11-18, n=460/symbol)"
+    rule: >-
+      vrp_t = cm30_iv - har_vol_21d (vol pts); z = trailing 252d (min 120) z-score;
+      gate z > 0 (and z > 0.5); outcome = ex-post edge cm30_iv - realised vol over next 21 sessions.
+    trials: 1
+    result: >-
+      REJECTED. HAR-RV not better than MA21 (QLIKE 0.342 vs 0.290 NIFTY, 0.454 vs 0.450
+      BANKNIFTY; DM p 0.40 / 0.97). Spearman IC VRP -> ex-post edge 0.16 (NIFTY),
+      0.03 (BANKNIFTY). Gate z>0 ex-post +0.50 pt NIFTY / -2.65 pt BANKNIFTY vs
+      z<=0 +1.20 / +0.51 pt; quintiles non-monotone; 2025 seller edge +2.28 / +2.50 pt,
+      2026 -0.49 / -2.60 pt.
+    decision: "kill as specified; do not trade. High forecast-VRP days were not good selling days."
+
+planned:
+  - id: H-002 (draft)
+    idea: >-
+      Improve the forecast first: range-based realised variance (OHLC; Parkinson/GK/YZ),
+      log-RV HAR/HAR-X with implied vol, evaluated vs MA21/RW on QLIKE; then re-test a
+      VRP gate conditioned on regime (IV percentile, term slope, IV 5-day change, trend day
+      proxy, event proximity) with pre-registered thresholds and 2024-25 -> 2026 split.
