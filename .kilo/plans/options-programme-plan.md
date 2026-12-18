@@ -203,6 +203,14 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (late) — **D4 delta-hedged straddle barometer**: `tools/research/dh_barometer.py`.
+  154 NIFTY 14→7 DTE weekly short-straddle weeks, daily synthetic-forward delta hedge,
+  no costs: mean P&L 2024 −3.9, 2025 +13.2, 2026 **−19.3** index pts. Spearman IC
+  ln(MFIV14/MA14_RV)→return: all 0.016 (p .85), 2025 0.037, 2026 0.027 -> **FAILS**
+  threshold IC≥0.12; confirms the 2026 break even delta-hedged and that raw VRP level
+  does not time weekly returns. Report `docs/research/2026-12-18-dh-barometer.md`.
+  Point to ask critique: proceed to H-005 (skew/trend/event-driven composite) or apply
+  global stop rule to EOD VRP research?
 - 2026-12-18 (late) — **MFIV D2/D3 diagnostics**: `tools/research/mfiv_diagnostics.py`.
   D2 variance points (vol²·10⁴): NIFTY 2026 skew premium (MFIV30−ATM30²) **+23.2**
   (threshold +18) lifting 2026 total VRP −50.7 → **−22.9** (55% toward zero; not
