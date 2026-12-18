@@ -73,7 +73,8 @@ def build_panel(options: pd.DataFrame, indices: pd.DataFrame) -> tuple[pd.DataFr
 def summarise(panel: pd.DataFrame) -> dict:
     out = {}
     for sym, g in panel.groupby("symbol"):
-        g = g.copy(); g["year"] = g["date"].str[:4]
+        g = g.copy()
+        g["year"] = g["date"].str[:4]
         by_year = g.groupby("year").agg(n=("vrp", "size"), vrp_mean=("vrp", "mean"),
                                         ex_post=("ex_post", "mean"),
                                         hit=("ex_post", lambda s: (s > 0).mean()))

@@ -203,6 +203,13 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (night) — **H-003 two-sided regime gates (rejected / one candidate)**: script
+  `tools/research/vrp_regime.py`, report `docs/research/2026-12-18-vrp-validation-v3.md`.
+  BANKNIFTY: all short gates negative in 2026 (-3.3 to -6.0 pt); long gates inconsistent.
+  NIFTY: SH2 (`vrp_z>0` & 20-day return ≥ 0) +4.29 pt 2025 (n=29) and +2.37 pt 2026 (n=39),
+  91% hit, overall +3.19 pt (n=68); SH1 similar. Overlapping windows, small n, one index —
+  not tradable yet. H-004 draft: non-overlap monthly cohorts, block bootstrap, costs and
+  defined-risk structure test for NIFTY SH2.
 - 2026-12-18 (late) — **H-002 built and rejected**: OHLC Garman-Klass + overnight variance,
   log-HAR and HAR-X (implied variance regressor) walk-forward forecasts; regime gates
   (iv_pct<0.8, CM60>CM30 contango, combinations). Caught and fixed a methodology bug:

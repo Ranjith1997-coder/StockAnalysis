@@ -35,11 +35,25 @@ hypotheses:
       in 2026 across both indices.
     decision: "kill as specified. EOD VRP level/z does not time short premium in 2026."
 
+  - id: H-003
+    date: 2026-12-18
+    title: "Two-sided volatility regime gates (VIX pct, RV trend, 20d return, term slope) on the H-002 panel"
+    data: "H-002 panel 2025-01-07..2026-11-18 (n=460/symbol)"
+    rule: >-
+      4 short gates (vrp_z>0 & rv_trend<1; vrp_z>0 & ret20>=0; rv_trend<1 & ret20>=0;
+      vrp_z>0 & vix_pct<0.8) and 4 long gates (payoff = -ex-post) using pre-registered features.
+    trials: 8
+    result: >-
+      NOT PROMOTABLE. BANKNIFTY: every short gate negative in 2026 (-3.3..-6.0 pt) and long gates
+      inconsistent across years. NIFTY: SH2 (vrp_z>0 & ret20>=0) +4.29 pt in 2025 (n=29) and
+      +2.37 pt in 2026 (n=39), hit 91%, overall +3.19 pt (n=68); SH1 similar (+3.79/+2.02).
+      Overlapping 21-day outcomes, 68 days, one index, multiple gates; no costs or structure test.
+    decision: "no trade. Candidate NIFTY SH2 goes to H-004 validation (non-overlap, bootstrap, costs, structures)."
+
 planned:
-  - id: H-003 (draft)
-    title: "Two-sided volatility regime: when is long volatility (debit/negative-VRP) the edge?"
-    features_pre_registered: "India VIX 252d percentile, realised-vol trend rv5/rv21, index 20-day return, CM60-CM30 slope, VRP z"
-    test: >-
-      EOD: does a simple pre-registered regime score separate positive vs negative ex-post
-      seller edge in both 2025 and 2026? Evaluate long-vol proxy (-ex_post) for gate; require
-      same-sign stability across years, no more than 2 features, and shadow before any paper.
+  - id: H-004 (draft)
+    title: "NIFTY SH2 (vrp_z>0 & 20-day return >= 0) structure-level validation"
+    design: >-
+      Non-overlapping monthly cohorts (one entry per month/expiry cycle), day-block bootstrap CI,
+      defined-risk iron condor/credit spread P&L with statutory costs and 1R sizing, 2024-25 design
+      vs 2026 validation; kill unless CI lower bound > 0 after 2x costs; then shadow only.
