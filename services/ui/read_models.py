@@ -1267,7 +1267,7 @@ def get_live_global(redis, settings: Settings, now: datetime | None = None) -> d
             if q.get("chg_bp") is not None:
                 row["chg_bp"] = q["chg_bp"]
             groups[grp]["rows"].append(row)
-            if row["open"]:
+            if row["open"] and venue != market_hours.CME_VENUE:
                 groups[grp]["open"] = True
     try:
         data_age = (now - datetime.fromisoformat(str(data_ts_iso))).total_seconds() if data_ts_iso else None

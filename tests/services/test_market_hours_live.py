@@ -124,6 +124,28 @@ def test_live_global_from_redis_with_open_flags(tmp_path):
     assert cached is data
 
 
+def test_us_futures_open_does_not_mark_usa_cash_session_open(tmp_path):
+    rm._LIVE_GLOBAL_CACHE.clear()
+    redis = FakeRedis()
+    payload = {
+        "ts": "2026-12-18T14:59:00+05:30", "source": "yfinance",
+        "quotes": [
+            {"symbol": "SPX", "price": 7160.36, "chg_pct": 2.67},
+            {"symbol": "USVIX", "price": 20.5, "chg_pct": -2.0},
+            {"symbol": "ES_FUT", "price": 7180.0, "chg_pct": 0.5},
+            {"symbol": "NQ_FUT", "price": 25500.0, "chg_pct": 0.6},
+        ],
+    }
+    redis.kv["data:live_quotes"] = json.dumps(payload)
+    now = datetime(2026, 12, 18, 15, 0, tzinfo=IST)   # 04:30 ET: cash closed, CME futures open
+    data = rm.get_live_global(redis, Settings(data_dir=tmp_path), now=now)
+    usa = data["groups"]["USA"]
+    rows = {r["symbol"]: r for r in usa["rows"]}
+    assert rows["SPX"]["open"] is False and rows["USVIX"]["open"] is False
+    assert rows["ES_FUT"]["open"] is True and rows["NQ_FUT"]["open"] is True
+    assert usa["open"] is False
+
+
 def test_live_global_falls_back_to_stale_pulse(tmp_path, monkeypatch):
     rm._LIVE_GLOBAL_CACHE.clear()
     redis = FakeRedis()
