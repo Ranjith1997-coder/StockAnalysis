@@ -29,6 +29,54 @@ INDEX_COLUMNS = [
     "date", "symbol", "index_name", "open", "high", "low", "close",
     "points_change", "change_pct", "pe", "pb", "div_yield",
 ]
+SECTOR_INDEX_MAP = {
+    "Nifty Auto": ("AUTO", "Auto"),
+    "Nifty Bank": ("BANKNIFTY", "Bank"),
+    "Nifty Capital Goods": ("CAPITAL_GOODS", "Capital Goods"),
+    "Nifty Capital Markets": ("CAPITAL_MARKETS", "Capital Markets"),
+    "Nifty Cement": ("CEMENT", "Cement"),
+    "Nifty Chemicals": ("CHEMICALS", "Chemicals"),
+    "Nifty Commodities": ("COMMODITIES", "Commodities"),
+    "Nifty Construction": ("CONSTRUCTION", "Construction"),
+    "Nifty Consumer Durables": ("CONSUMER_DURABLES", "Consumer Durables"),
+    "Nifty India Consumption": ("CONSUMPTION", "Consumption"),
+    "Nifty India Defence": ("DEFENCE", "Defence"),
+    "Nifty Energy": ("ENERGY", "Energy"),
+    "Nifty FMCG": ("FMCG", "FMCG"),
+    "Nifty Financial Services": ("FINANCIAL_SERVICES", "Financial Services"),
+    "Nifty PSU Bank": ("PSU_BANK", "PSU Bank"),
+    "Nifty Private Bank": ("PVT_BANK", "Private Bank"),
+    "Nifty Healthcare Index": ("HEALTHCARE", "Healthcare"),
+    "Nifty Hospitals": ("HOSPITALS", "Hospitals"),
+    "Nifty Infrastructure": ("INFRA", "Infrastructure"),
+    "Nifty IT": ("IT", "IT"),
+    "Nifty Media": ("MEDIA", "Media"),
+    "Nifty Metal": ("METAL", "Metal"),
+    "Nifty Midcap 150": ("MIDCAP", "Midcap 150"),
+    "Nifty Oil & Gas": ("OIL_GAS", "Oil & Gas"),
+    "Nifty Pharma": ("PHARMA", "Pharma"),
+    "Nifty Power": ("POWER", "Power"),
+    "Nifty Realty": ("REALTY", "Realty"),
+    "Nifty Retail": ("RETAIL", "Retail"),
+    "Nifty Services Sector": ("SERVICES", "Services"),
+    "Nifty Telecommunications": ("TELECOM", "Telecom"),
+    "Nifty Transportation & Logistics": ("TRANSPORT", "Transport & Logistics"),
+    "Nifty India Railways PSU": ("RAILWAYS", "Railways PSU"),
+    "Nifty Insurance": ("INSURANCE", "Insurance"),
+    "Nifty NBFC": ("NBFC", "NBFC"),
+    "Nifty India Digital": ("DIGITAL", "Digital"),
+    "Nifty EV & New Age Automotive": ("EV", "EV & Auto"),
+}
+BENCHMARK_INDEX_MAP = {
+    "Nifty 50": ("NIFTY", "Nifty 50"),
+    "Nifty 100": ("NIFTY100", "Nifty 100"),
+    "Nifty 200": ("NIFTY200", "Nifty 200"),
+    "Nifty 500": ("NIFTY500", "Nifty 500"),
+}
+SECTOR_COLUMNS = [
+    "date", "symbol", "name", "index_name", "category", "open", "high", "low", "close",
+    "points_change", "change_pct", "pe", "pb", "div_yield",
+]
 
 
 def _num(series) -> pd.Series:
@@ -149,6 +197,50 @@ def parse_ind_close(text: str) -> pd.DataFrame:
         "date": _date(df["Index Date"], "%d-%m-%Y"),
         "symbol": df["Index Name"].map(INDEX_CLOSE_NAMES),
         "index_name": df["Index Name"],
+        "open": _num(df.get("Open Index Value")),
+        "high": _num(df.get("High Index Value")),
+        "low": _num(df.get("Low Index Value")),
+        "close": _num(df.get("Closing Index Value")),
+        "points_change": _num(df.get("Points Change")),
+        "change_pct": _num(df.get("Change(%)")),
+        "pe": _num(df.get("P/E")),
+        "pb": _num(df.get("P/B")),
+        "div_yield": _num(df.get("Div Yield")),
+    })
+    return out.sort_values(["date", "symbol"]).reset_index(drop=True)
+
+
+def parse_sector_indices(text: str) -> pd.DataFrame:
+    """NSE ind_close_all CSV -> curated sector + benchmark index rows for RRG."""
+    if not text or not text.strip():
+        return pd.DataFrame(columns=SECTOR_COLUMNS)
+    df = pd.read_csv(io.StringIO(text), dtype=str)
+    df.columns = [c.strip() for c in df.columns]
+    if "Index Name" not in df.columns or "Index Date" not in df.columns:
+        raise ValueError("unrecognised index-close CSV")
+    df["Index Name"] = df["Index Name"].str.strip()
+    names = set(SECTOR_INDEX_MAP) | set(BENCHMARK_INDEX_MAP)
+    df = df[df["Index Name"].isin(names)].copy()
+    if df.empty:
+        return pd.DataFrame(columns=SECTOR_COLUMNS)
+    symbols, labels, categories = [], [], []
+    for name in df["Index Name"]:
+        if name in SECTOR_INDEX_MAP:
+            sym, label = SECTOR_INDEX_MAP[name]
+            symbols.append(sym)
+            labels.append(label)
+            categories.append("sector")
+        else:
+            sym, label = BENCHMARK_INDEX_MAP[name]
+            symbols.append(sym)
+            labels.append(label)
+            categories.append("benchmark")
+    out = pd.DataFrame({
+        "date": _date(df["Index Date"], "%d-%m-%Y"),
+        "symbol": symbols,
+        "name": labels,
+        "index_name": df["Index Name"].to_numpy(),
+        "category": categories,
         "open": _num(df.get("Open Index Value")),
         "high": _num(df.get("High Index Value")),
         "low": _num(df.get("Low Index Value")),

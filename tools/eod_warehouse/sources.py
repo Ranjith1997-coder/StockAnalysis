@@ -35,6 +35,18 @@ def ind_close_url(day: date) -> str:
 
 def fetch_url(url: str, timeout: float = 25.0) -> bytes | None:
     """GET a URL; None on 404/network error (logged)."""
+    try:
+        from curl_cffi import requests as curl_requests
+        resp = curl_requests.get(url, headers=HEADERS, timeout=timeout, impersonate="chrome")
+        if resp.status_code == 200 and resp.content:
+            return resp.content
+        logger.debug("[eod] %s -> HTTP %s", url.rsplit("/", 1)[-1], resp.status_code)
+        return None
+    except ImportError:
+        pass
+    except Exception as exc:
+        logger.debug("[eod] %s curl_cffi failed: %s", url.rsplit("/", 1)[-1], exc)
+
     import requests
 
     try:

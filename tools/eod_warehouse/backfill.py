@@ -5,7 +5,7 @@ from datetime import date, timedelta
 
 from lib.logging_util import get_logger
 
-from .parsers import parse_fo_bhavcopy, parse_ind_close
+from .parsers import parse_fo_bhavcopy, parse_ind_close, parse_sector_indices
 from .sources import (
     fetch_fo_bhavcopy_text,
     fetch_ind_close_text,
@@ -70,7 +70,8 @@ def backfill(start, end, datasets=("options", "indices"), root=None, force: bool
                     stats["missing"][dataset] += 1
                     continue
                 try:
-                    df = parse_ind_close(text)
+                    parser = parse_sector_indices if dataset == "sector_indices" else parse_ind_close
+                    df = parser(text)
                 except Exception as exc:
                     logger.warning("[eod] %s index parse failed: %s", ds, exc)
                     stats["missing"][dataset] += 1
@@ -78,7 +79,7 @@ def backfill(start, end, datasets=("options", "indices"), root=None, force: bool
                 if df.empty:
                     stats["missing"][dataset] += 1
                     continue
-                write_dataset("indices", ds, df, root)
+                write_dataset(dataset, ds, df, root)
             stats["written"][dataset] += 1
             if progress and stats["written"][dataset] % 25 == 0:
                 progress(dataset, ds, stats)

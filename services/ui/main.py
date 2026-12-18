@@ -64,6 +64,7 @@ from services.ui.read_models import (
     get_alerts_session,
     get_daily,
     get_daily_dates,
+    get_sector_rotation_rrg,
     get_latest_signals,
     get_alerts,
     get_alerts_preferences,
@@ -660,6 +661,22 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
         if snap is None:
             raise HTTPException(404, "pulse snapshot not found")
         return snap
+
+    @app.get("/api/v1/sector-rotation/rrg")
+    async def sector_rotation_rrg_route(request: Request, date: str | None = None,
+                                        benchmark: str = "NIFTY", timeframe: str = "daily",
+                                        tail: int = Query(6, ge=1, le=12),
+                                        lookback: int = Query(20, ge=5, le=120),
+                                        momentum_window: int = Query(5, ge=2, le=30),
+                                        session: Session = Depends(current_session)):
+        try:
+            return await run_in_threadpool(
+                get_sector_rotation_rrg, _settings(request), date_str=date,
+                benchmark=benchmark, timeframe=timeframe, tail=tail,
+                lookback=lookback, momentum_window=momentum_window,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.get("/api/v1/daily")
     async def daily_dates(request: Request, session: Session = Depends(current_session)):

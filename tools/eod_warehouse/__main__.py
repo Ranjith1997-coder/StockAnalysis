@@ -19,7 +19,8 @@ def main(argv: list[str] | None = None) -> int:
     bf = sub.add_parser("backfill", help="download and store EOD data")
     bf.add_argument("--from", dest="start", required=True)
     bf.add_argument("--to", dest="end", required=True)
-    bf.add_argument("--datasets", default="options,indices")
+    bf.add_argument("--datasets", default="options,indices",
+                    help="comma-separated: options,indices,sector_indices")
     bf.add_argument("--root", default=None)
     bf.add_argument("--force", action="store_true")
     bf.add_argument("--dry-run", action="store_true")

@@ -38,7 +38,7 @@ from lib.alerts import (
     list_alerts,
 )
 from lib.daily_info import list_daily_dates, load_daily_info
-from lib import live_quotes, market_hours, score_index
+from lib import live_quotes, market_hours, score_index, sector_rrg
 from lib.pulse import (
     day_snapshots as pulse_day_snapshots,
     get_snapshot as pulse_get_snapshot,
@@ -1107,6 +1107,18 @@ def get_alerts_session(settings: Settings, date_str: str | None = None) -> dict:
     data["schema_version"] = SCHEMA_VERSION
     data["date"] = day
     return data
+
+
+def get_sector_rotation_rrg(settings: Settings, date_str: str | None = None,
+                            benchmark: str = "NIFTY", timeframe: str = "daily",
+                            tail: int = 6, lookback: int = 20,
+                            momentum_window: int = 5) -> dict:
+    day = _validate_day(date_str) if date_str else None
+    root = Path(settings.data_dir) / "eod_warehouse"
+    return sector_rrg.compute_rrg(
+        root, date_str=day, benchmark=benchmark, timeframe=timeframe,
+        tail=tail, lookback=lookback, momentum_window=momentum_window,
+    )
 
 
 def get_daily_dates(settings: Settings) -> dict:

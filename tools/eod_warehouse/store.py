@@ -9,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 
 DEFAULT_ROOT = Path(os.environ.get("EOD_WAREHOUSE_ROOT", "data/eod_warehouse"))
-DATASETS = ("options", "indices")
+DATASETS = ("options", "indices", "sector_indices")
 
 
 def _root(root=None) -> Path:

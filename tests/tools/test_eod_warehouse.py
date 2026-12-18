@@ -5,7 +5,7 @@ import io
 import zipfile
 
 from tools.eod_warehouse.backfill import backfill
-from tools.eod_warehouse.parsers import parse_fo_bhavcopy, parse_ind_close
+from tools.eod_warehouse.parsers import parse_fo_bhavcopy, parse_ind_close, parse_sector_indices
 from tools.eod_warehouse.store import coverage, has_day, load_dataset, write_dataset
 
 UDIFF = """TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,XpryDt,FininstrmActlXpryDt,StrkPric,OptnTp,FinInstrmNm,OpnPric,HghPric,LwPric,ClsPric,LastPric,PrvsClsgPric,UndrlygPric,SttlmPric,OpnIntrst,ChngInOpnIntrst,TtlTradgVol,TtlTrfVal,TtlNbOfTxsExctd,SsnId,NewBrdLotQty,Rmks,Rsvd01,Rsvd02,Rsvd03,Rsvd04
@@ -62,6 +62,36 @@ def test_index_close_parser_maps_symbols_and_dates():
 
 def pd_symbols(df):
     return set(df["symbol"])
+
+
+def test_sector_indices_parser_keeps_mapped_sectors_and_benchmarks():
+    csv = IND_CLOSE + "\n".join([
+        "Nifty Auto,02-01-2026,24000,24200,23900,24100,120,0.5,1000,100,25,5,1.1",
+        "Nifty India Defence,02-01-2026,8000,8100,7950,8050,60,0.75,500,50,40,8,0.5",
+        "Nifty Something Unknown,02-01-2026,1,1,1,1,0,0,,,,,",
+    ])
+    df = parse_sector_indices(csv)
+    assert set(df["symbol"]) == {"NIFTY", "BANKNIFTY", "IT", "AUTO", "DEFENCE"}
+    cats = dict(zip(df["symbol"], df["category"]))
+    assert cats["NIFTY"] == "benchmark"
+    assert cats["AUTO"] == "sector" and cats["DEFENCE"] == "sector" and cats["BANKNIFTY"] == "sector"
+    auto = df[df["symbol"] == "AUTO"].iloc[0]
+    assert auto["name"] == "Auto" and auto["close"] == 24100.0 and auto["change_pct"] == 0.5
+
+
+def test_backfill_sector_indices_dataset(tmp_path):
+    ind_csv = (IND_CLOSE + "\nNifty Auto,02-01-2026,24000,24200,23900,24100,120,0.5,1000,100,25,5,1.1").encode()
+    stats = backfill("2026-01-02", "2026-01-02", datasets=("sector_indices",), root=tmp_path,
+                     fetch_ind=lambda url: ind_csv if "02012026" in url else None, pause=0.0)
+    assert stats["written"]["sector_indices"] == 1
+    assert has_day("sector_indices", "2026-01-02", tmp_path) is True
+
+
+def test_store_sector_indices_coverage(tmp_path):
+    df = parse_sector_indices(IND_CLOSE + "\nNifty Auto,02-01-2026,24000,24200,23900,24100,120,0.5,1000,100,25,5,1.1")
+    write_dataset("sector_indices", "2026-01-02", df, tmp_path)
+    cov = coverage(tmp_path)
+    assert cov["sector_indices"] == {"days": 1, "first": "2026-01-02", "last": "2026-01-02"}
 
 
 def test_store_is_idempotent_and_reports_coverage(tmp_path):
