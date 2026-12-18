@@ -6,8 +6,11 @@ import {
   compareAlertGroupsByImportance,
   compareAlertsByImportance,
   parseAlertContent,
+  type AlertBox,
+  type AlertCondition,
   type AlertFactor,
   type AlertLevels,
+  type AlertSetup,
 } from './alertParse'
 
 type Tab = 'overview' | 'positions' | 'market' | 'signals' | 'decisions' | 'alerts' | 'research' | 'daily' | 'risk' | 'ops' | 'weights' | 'config' | 'audit' | 'logs'
@@ -1834,11 +1837,169 @@ function LevelsRow({ levels }: { levels: AlertLevels }) {
   )
 }
 
+function SetupConditionsList({ conditions, twoColumn = true }: { conditions: AlertCondition[]; twoColumn?: boolean }) {
+  if (conditions.length === 0) return <div className="text-xs text-slate-500">No condition detail captured.</div>
+  return (
+    <div>
+      <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Conditions</div>
+      <div className={`grid gap-1.5 ${twoColumn ? 'sm:grid-cols-2' : ''}`}>
+        {conditions.map((c, i) => (
+          <div key={`${c.label}-${i}`}
+            className={`flex items-start gap-2 rounded border px-2 py-1 ${c.passed ? 'border-slate-800 bg-slate-950/40' : 'border-amber-500/30 bg-amber-500/5'}`}>
+            <span className={`mt-0.5 text-xs ${c.passed ? 'text-emerald-400' : 'text-amber-400'}`}>{c.passed ? '✓' : '✕'}</span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className={`text-xs font-medium ${c.passed ? 'text-slate-100' : 'text-amber-200'}`}>{c.label}</span>
+                {!c.passed && <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">not confirmed</span>}
+              </div>
+              {c.metric && !(!c.passed && /^not confirmed$/i.test(c.metric.trim())) && (
+                <div className="break-words text-[11px] leading-snug text-slate-400">{c.metric}</div>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function SetupBoxVisual({ box }: { box: AlertBox }) {
+  const floor = box.floor
+  const ceiling = box.ceiling
+  const hasRange = floor !== undefined && ceiling !== undefined && ceiling > floor
+  const posPct = (value?: number) => {
+    if (!hasRange || value === undefined) return null
+    return Math.max(2, Math.min(98, ((value - floor!) / (ceiling! - floor!)) * 100))
+  }
+  const spotPct = posPct(box.spot)
+  const maxPainPct = posPct(box.maxPain)
+  const floorDistPct = hasRange && box.spot !== undefined ? ((box.spot - floor!) / floor!) * 100 : null
+  const ceilDistPct = hasRange && box.ceiling !== undefined && box.spot ? ((box.ceiling - box.spot) / box.spot) * 100 : null
+  const fmtVal = (value?: number) => value === undefined ? '—' : value.toLocaleString('en-IN', { maximumFractionDigits: 0 })
+  return (
+    <div className="rounded border border-slate-800 bg-slate-950/40 p-3">
+      <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-500">
+        <span>Range box</span>
+        {box.widthPct !== undefined && <span>{fmtNum(box.widthPct, 1)}% wide</span>}
+      </div>
+      <div className="mt-2 flex items-end justify-between gap-2 font-mono">
+        <div>
+          <div className="text-[10px] uppercase text-slate-500">Put floor</div>
+          <div className="text-sm text-emerald-300">{fmtVal(box.floor)}</div>
+        </div>
+        <div className="text-center">
+          <div className="text-[10px] uppercase text-slate-500">Spot</div>
+          <div className="text-sm text-slate-100">{fmtVal(box.spot)}</div>
+        </div>
+        <div className="text-right">
+          <div className="text-[10px] uppercase text-slate-500">Call ceiling</div>
+          <div className="text-sm text-rose-300">{fmtVal(box.ceiling)}</div>
+        </div>
+      </div>
+      {hasRange && (
+        <div className="relative mt-2 h-2 rounded bg-slate-800">
+          <div className="absolute inset-y-0 left-0 right-0 rounded bg-sky-500/15" />
+          {spotPct !== null && (
+            <div className="absolute top-1/2 h-3.5 w-1 -translate-x-1/2 -translate-y-1/2 rounded bg-sky-400"
+              style={{ left: `${spotPct}%` }} title={`Spot ${fmtVal(box.spot)}`} />
+          )}
+          {maxPainPct !== null && (
+            <div className="absolute top-1/2 h-3.5 w-1 -translate-x-1/2 -translate-y-1/2 rounded bg-amber-400"
+              style={{ left: `${maxPainPct}%` }} title={`Max pain ${fmtVal(box.maxPain)}`} />
+          )}
+        </div>
+      )}
+      <div className="mt-1 flex flex-wrap justify-between gap-2 text-[11px] text-slate-400">
+        {box.maxPain !== undefined && (
+          <span>
+            Max pain {fmtVal(box.maxPain)}
+            {box.maxPainDevPct !== undefined ? ` (${fmtNum(Math.abs(box.maxPainDevPct), 1)}% ${box.maxPainDevPct >= 0 ? 'above' : 'below'})` : ''}
+          </span>
+        )}
+        {floorDistPct !== null && ceilDistPct !== null && (
+          <span>{fmtNum(floorDistPct, 1)}% above floor · {fmtNum(ceilDistPct, 1)}% below ceiling</span>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function SetupCardView({ setup }: { setup: AlertSetup }) {
+  const isRange = setup.type === 'RANGE_BOUND_SETUP'
+  const isGamma = setup.type === 'GAMMA_TRAP'
+  const isSkew = setup.type === 'SKEW_FADE_SETUP'
+  const met = setup.conditionsMet
+  const total = setup.conditionsTotal
+  const missing = setup.conditions.filter((c) => !c.passed).map((c) => c.label)
+  const typeTone = isGamma
+    ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+    : isSkew
+      ? 'bg-indigo-500/15 text-indigo-200 ring-indigo-500/30'
+      : 'bg-sky-500/15 text-sky-300 ring-sky-500/30'
+  const typeLabel = isGamma ? 'CLOSE SHORTS NOW' : isSkew ? 'Skew fade' : 'Neutral · Range premium'
+  const dirTone = setup.direction === 'BULLISH'
+    ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
+    : setup.direction === 'BEARISH'
+      ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+      : 'bg-slate-600/20 text-slate-300 ring-slate-600/40'
+  const segments = setup.conditions.length > 0
+    ? setup.conditions
+    : Array.from({ length: total }, (_, i) => ({ label: '', passed: i < met }))
+  return (
+    <div className="mt-3 space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Pill className={typeTone}>{typeLabel}</Pill>
+          <span className="text-sm font-semibold text-slate-100">{setup.title}</span>
+          {setup.direction && <Pill className={dirTone}>{setup.direction}</Pill>}
+        </div>
+        <div className="flex items-center gap-2 text-xs">
+          <span className={met >= total ? 'text-emerald-300' : 'text-amber-300'}>{met}/{total} conditions</span>
+          <div className="flex gap-0.5">
+            {segments.map((seg, i) => (
+              <span key={i} className={`h-2 w-4 rounded-sm ${seg.passed ? 'bg-emerald-500' : 'bg-amber-500/70'}`} />
+            ))}
+          </div>
+        </div>
+      </div>
+      {met < total && (
+        <div className="text-[11px] text-amber-300/90">
+          Qualified at {met}/{total} minimum{missing.length > 0 ? ` — not confirmed: ${missing.join(', ')}` : ''}
+        </div>
+      )}
+      {isGamma && (
+        <div className="rounded border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-xs text-rose-200">
+          Kill-switch: breakout conditions confirmed — close short option positions now.
+        </div>
+      )}
+      {isSkew && setup.tradeLine && (
+        <div className="rounded border border-indigo-500/25 bg-indigo-500/5 px-2 py-1 text-xs text-slate-200">
+          Trade: {setup.tradeLine}
+        </div>
+      )}
+      {isRange ? (
+        <div className="grid gap-3 xl:grid-cols-2">
+          {setup.box && <SetupBoxVisual box={setup.box} />}
+          <SetupConditionsList conditions={setup.conditions} twoColumn={false} />
+        </div>
+      ) : (
+        <SetupConditionsList conditions={setup.conditions} />
+      )}
+      {setup.mode && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+          <Pill className="bg-slate-700/30 text-slate-300 ring-slate-600/40">Mode: {setup.mode}</Pill>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function AlertItemCard({ a, onMarkRead, onNavigate, expanded, onToggle }: {
   a: Json; onMarkRead: (id: number) => void; onNavigate: (link: Json) => void
   expanded: boolean; onToggle: () => void
 }) {
   const parsed = useMemo(() => parseAlertContent(a), [a])
+  const setup = parsed.setupCard
   const bodyText = String(a.body_text || '')
   const long = bodyText.split('\n').length > 6 || bodyText.length > 420
   const effectivePriority = parsed.priority || String(a.priority || 'MEDIUM')
@@ -1850,7 +2011,7 @@ function AlertItemCard({ a, onMarkRead, onNavigate, expanded, onToggle }: {
   const bearish = compact ? parsed.bearish.slice(0, 2) : parsed.bearish
   const neutral = compact ? parsed.neutral.slice(0, 3) : parsed.neutral
   const hiddenCount = (parsed.bullish.length - bullish.length) + (parsed.bearish.length - bearish.length) + (parsed.neutral.length - neutral.length)
-  const showToggle = parsed.isAnalysis ? true : (long || parsed.hasMore)
+  const showToggle = parsed.isAnalysis || setup ? true : (long || parsed.hasMore)
   const directionTone = dir === 'BULLISH'
     ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
     : dir === 'BEARISH'
@@ -1880,7 +2041,7 @@ function AlertItemCard({ a, onMarkRead, onNavigate, expanded, onToggle }: {
             )}
           </span>
         )}
-        {a.setup && <Pill className="bg-emerald-500/10 text-emerald-300 ring-emerald-500/25">{String(a.setup)}</Pill>}
+        {a.setup && !setup && <Pill className="bg-emerald-500/10 text-emerald-300 ring-emerald-500/25">{String(a.setup)}</Pill>}
         {a.telegram_forward && (a.telegram_sent
           ? <Pill className="bg-emerald-500/15 text-emerald-300 ring-emerald-500/30">Telegram sent</Pill>
           : <Pill className="bg-rose-500/15 text-rose-300 ring-rose-500/30">Telegram failed</Pill>)}
@@ -1891,7 +2052,9 @@ function AlertItemCard({ a, onMarkRead, onNavigate, expanded, onToggle }: {
         {!a.read && <span className="ml-auto h-2 w-2 rounded-full bg-sky-400" />}
       </div>
 
-      {parsed.isAnalysis ? (
+      {setup ? (
+        <SetupCardView setup={setup} />
+      ) : parsed.isAnalysis ? (
         <>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <span className="text-[11px] uppercase tracking-wide text-slate-500">Score</span>
@@ -1939,7 +2102,7 @@ function AlertItemCard({ a, onMarkRead, onNavigate, expanded, onToggle }: {
       <div className="mt-2 flex flex-wrap gap-2 text-xs">
         {showToggle && (
           <button onClick={onToggle} className="text-[11px] text-sky-400 hover:underline">
-            {expanded ? 'Show less' : parsed.isAnalysis ? 'Show details' : 'Show more'}
+            {expanded ? 'Show less' : (parsed.isAnalysis || setup) ? 'Show details' : 'Show more'}
           </button>
         )}
         {!a.read && (
@@ -3445,7 +3608,21 @@ export default function App() {
                   </span>
                 )}
               </div>
-              {toastParsed?.isAnalysis ? (
+              {toastParsed?.setupCard ? (
+                <>
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-slate-100">{toastParsed.setupCard.title}</span>
+                    <span className={toastParsed.setupCard.conditionsMet >= toastParsed.setupCard.conditionsTotal ? 'text-xs text-emerald-400' : 'text-xs text-amber-300'}>
+                      {toastParsed.setupCard.conditionsMet}/{toastParsed.setupCard.conditionsTotal}
+                    </span>
+                  </div>
+                  {toastParsed.setupCard.conditions.filter((c) => !c.passed).length > 0 && (
+                    <div className="mt-0.5 truncate text-xs text-amber-300/90">
+                      Not confirmed: {toastParsed.setupCard.conditions.filter((c) => !c.passed).map((c) => c.label).join(', ')}
+                    </div>
+                  )}
+                </>
+              ) : toastParsed?.isAnalysis ? (
                 <>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
                     <span className="font-mono font-semibold text-slate-100">{fmtNum(toastParsed.score, 1)}</span>

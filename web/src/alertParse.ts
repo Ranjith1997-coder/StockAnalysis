@@ -13,6 +13,33 @@ export interface AlertLevels {
   range?: string
 }
 
+export interface AlertCondition {
+  label: string
+  metric?: string
+  passed: boolean
+}
+
+export interface AlertBox {
+  floor?: number
+  ceiling?: number
+  widthPct?: number
+  spot?: number
+  maxPain?: number
+  maxPainDevPct?: number
+}
+
+export interface AlertSetup {
+  type: string
+  title: string
+  conditionsMet: number
+  conditionsTotal: number
+  conditions: AlertCondition[]
+  box?: AlertBox
+  direction?: string | null
+  tradeLine?: string | null
+  mode?: string | null
+}
+
 export interface ParsedAlert {
   symbol: string
   price: string | null
@@ -23,6 +50,7 @@ export interface ParsedAlert {
   convictionPct: number | null
   alignment: string | null
   isAnalysis: boolean
+  setupCard: AlertSetup | null
   bullish: AlertFactor[]
   bearish: AlertFactor[]
   neutral: AlertFactor[]
@@ -112,6 +140,123 @@ function appendDetail(factor: AlertFactor | null, text: string): void {
   const clean = normSpace(cleanLine(text))
   if (!clean) return
   factor.detail = factor.detail ? `${factor.detail} · ${clean}` : clean
+}
+
+function toNumber(raw: string | undefined): number | undefined {
+  if (!raw) return undefined
+  const num = Number(raw.replace(/,/g, ''))
+  return Number.isFinite(num) ? num : undefined
+}
+
+function parseSetupCard(lines: string[], rawBody: string, header: RegExpMatchArray | null,
+                        alertSetup: string): AlertSetup | null {
+  let kindLabel: string | null = null
+  let setupTitle: string | null = null
+  let conditionsMet: number | null = null
+  let conditionsTotal: number | null = null
+  for (const line of lines) {
+    const clean = cleanLine(line)
+    if (!clean) continue
+    const m = clean.match(/^(RANGE PREMIUM|GAMMA TRAP|SKEW FADE)\s*[—–-]+\s*(.+?)\s*\[(\d+)\s*\/\s*(\d+)\]/i)
+    if (m) {
+      kindLabel = m[1].toUpperCase()
+      setupTitle = normSpace(m[2])
+      conditionsMet = Number(m[3])
+      conditionsTotal = Number(m[4])
+      break
+    }
+  }
+  if (!kindLabel) return null
+  const type = kindLabel === 'RANGE PREMIUM'
+    ? 'RANGE_BOUND_SETUP'
+    : kindLabel === 'GAMMA TRAP'
+      ? 'GAMMA_TRAP'
+      : 'SKEW_FADE_SETUP'
+  const conditions: AlertCondition[] = []
+  let floor: number | undefined
+  let ceiling: number | undefined
+  let widthPct: number | undefined
+  let direction: string | null = null
+  let tradeLine: string | null = null
+  let mode: string | null = null
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim()
+    if (!trimmed) continue
+    const mark = /^✅/.test(trimmed) ? true : /^❌/.test(trimmed) ? false : null
+    if (mark !== null) {
+      const text = trimmed.replace(/^(✅|❌)\s*/, '')
+      const split = text.match(/^(.+?)\s+[—–-]\s+(.+)$/)
+      const label = normSpace(cleanLine(split ? split[1] : text))
+      const metric = split ? normSpace(cleanLine(split[2])) : undefined
+      if (label) conditions.push({ label, metric, passed: mark })
+      continue
+    }
+    const clean = cleanLine(trimmed)
+    if (/^Box:/i.test(clean)) {
+      const nums = [...clean.matchAll(/[0-9][0-9,]*(?:\.[0-9]+)?/g)].map((m) => toNumber(m[0])).filter((v): v is number => v !== undefined)
+      if (nums.length >= 2) {
+        floor = nums[0]
+        ceiling = nums[1]
+      } else if (nums.length === 1) {
+        floor = nums[0]
+      }
+      const w = clean.match(/\(([\d.]+)%\s*wide\)/i)
+      if (w) widthPct = Number(w[1])
+      continue
+    }
+    if (/^(?:Put\s+)?Floor:/i.test(clean)) {
+      const nums = [...clean.matchAll(/[0-9][0-9,]*(?:\.[0-9]+)?/g)].map((m) => toNumber(m[0])).filter((v): v is number => v !== undefined)
+      if (nums.length) floor = nums[0]
+      continue
+    }
+    if (/^(?:Call\s+)?Ceiling:/i.test(clean)) {
+      const nums = [...clean.matchAll(/[0-9][0-9,]*(?:\.[0-9]+)?/g)].map((m) => toNumber(m[0])).filter((v): v is number => v !== undefined)
+      if (nums.length) ceiling = nums[0]
+      continue
+    }
+    const dirMatch = clean.match(/^Direction:\s*(.+)$/i)
+    if (dirMatch) {
+      const found = cleanLine(dirMatch[1]).match(/\b(BULLISH|BEARISH)\b/i)
+      if (found) direction = found[1].toUpperCase()
+      continue
+    }
+    const tradeMatch = clean.match(/^Trade:\s*(.+)$/i)
+    if (tradeMatch) {
+      tradeLine = normSpace(cleanLine(tradeMatch[1]))
+      continue
+    }
+    const modeMatch = clean.match(/^Mode:\s*(.+)$/i)
+    if (modeMatch) {
+      mode = normSpace(modeMatch[1]).replace(/\s+/g, ' ')
+    }
+  }
+  const headerPrice = header ? toNumber(header[3]) : undefined
+  const maxPainMatch = rawBody.match(/([0-9]+(?:\.[0-9]+)?)%\s+(above|below)\s+max pain\s+([0-9,]+(?:\.[0-9]+)?)/i)
+  const maxPain = maxPainMatch ? toNumber(maxPainMatch[3]) : undefined
+  const maxPainDevPct = maxPainMatch
+    ? (maxPainMatch[2].toLowerCase() === 'below' ? -1 : 1) * Number(maxPainMatch[1])
+    : undefined
+  const box: AlertBox | undefined = (floor !== undefined || ceiling !== undefined || headerPrice !== undefined)
+    ? { floor, ceiling, widthPct, spot: headerPrice, maxPain, maxPainDevPct }
+    : undefined
+  if (!direction && type === 'SKEW_FADE_SETUP') {
+    const found = (setupTitle || '').match(/\b(BULLISH|BEARISH)\b/i)
+      || (tradeLine || '').match(/\b(BULLISH|BEARISH)\b/i)
+    if (found) direction = found[1].toUpperCase()
+  }
+  const total = conditionsTotal ?? conditions.length
+  const met = conditionsMet ?? conditions.filter((c) => c.passed).length
+  return {
+    type,
+    title: `${kindLabel} — ${setupTitle || alertSetup}`,
+    conditionsMet: met,
+    conditionsTotal: total,
+    conditions,
+    box: type === 'RANGE_BOUND_SETUP' ? box : undefined,
+    direction,
+    tradeLine,
+    mode,
+  }
 }
 
 function finalizeFactor(factor: AlertFactor): AlertFactor {
@@ -278,6 +423,13 @@ export function parseAlertContent(alert: Record<string, any>): ParsedAlert {
   }
   if (score == null && payloadMeta.score != null && Number.isFinite(Number(payloadMeta.score))) score = Number(payloadMeta.score)
 
+  const setupCard = parseSetupCard(
+    lines,
+    rawBody,
+    header,
+    String(alert.setup || payloadMeta.setup || ''),
+  )
+
   const hiddenCount =
     Math.max(0, bullishOut.length - 2) + Math.max(0, bearishOut.length - 2) + Math.max(0, neutralOut.length - 3)
   return {
@@ -290,6 +442,7 @@ export function parseAlertContent(alert: Record<string, any>): ParsedAlert {
     convictionPct,
     alignment,
     isAnalysis,
+    setupCard,
     bullish: bullishOut,
     bearish: bearishOut,
     neutral: neutralOut,
@@ -300,22 +453,25 @@ export function parseAlertContent(alert: Record<string, any>): ParsedAlert {
   }
 }
 
-function alertPriorityRank(alert: Record<string, any>): number {
-  const parsed = parseAlertContent(alert)
-  const pri = String(parsed.priority || alert.priority || '').toUpperCase()
-  return PRIORITY_ORDER[pri] ?? 9
-}
-
 export function compareAlertsByImportance(a: Record<string, any>, b: Record<string, any>): number {
-  const pa = alertPriorityRank(a)
-  const pb = alertPriorityRank(b)
+  const parsedA = parseAlertContent(a)
+  const parsedB = parseAlertContent(b)
+  const pa = PRIORITY_ORDER[String(parsedA.priority || a.priority || '').toUpperCase()] ?? 9
+  const pb = PRIORITY_ORDER[String(parsedB.priority || b.priority || '').toUpperCase()] ?? 9
   if (pa !== pb) return pa - pb
   const aa = a.action_required ? 0 : 1
   const ab = b.action_required ? 0 : 1
   if (aa !== ab) return aa - ab
-  const sa = Number(parseAlertContent(a).score ?? a.score ?? 0)
-  const sb = Number(parseAlertContent(b).score ?? b.score ?? 0)
+  const sa = Number(parsedA.score ?? a.score ?? 0)
+  const sb = Number(parsedB.score ?? b.score ?? 0)
   if (sa !== sb) return sb - sa
+  const ratioA = parsedA.setupCard && parsedA.setupCard.conditionsTotal > 0
+    ? parsedA.setupCard.conditionsMet / parsedA.setupCard.conditionsTotal
+    : -1
+  const ratioB = parsedB.setupCard && parsedB.setupCard.conditionsTotal > 0
+    ? parsedB.setupCard.conditionsMet / parsedB.setupCard.conditionsTotal
+    : -1
+  if (ratioA !== ratioB) return ratioB - ratioA
   const ta = Date.parse(String(a.ts || '')) || 0
   const tb = Date.parse(String(b.ts || '')) || 0
   return tb - ta
