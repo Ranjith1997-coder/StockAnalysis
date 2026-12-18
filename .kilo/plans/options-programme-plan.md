@@ -203,6 +203,15 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (late) — **F&O stock universe refresh fixed**:
+  `scripts/stock_derivative_list.py` now derives the option-supported stock
+  universe directly from the live Zerodha instruments dump (NFO/BFO option
+  underlyings with an NSE equity token), resolves `data/final_derivatives_list.json`
+  from the repo root (previously read/wrote the cwd — `make update-derivatives`
+  could not refresh the file services use), requires a real equity token and
+  preserves other lists with an atomic write. Live refresh: 211 → 218 stocks
+  (+15 added, −8 no longer option-supported). 6 new tests; make test-layers 2900.
+  Index-option trading/research was never affected (uses LIVE_OPTIONS_INDICES).
 - 2026-12-18 (evening) — **DAT-5 EOD warehouse v1**: `tools/eod_warehouse`
   (`parsers.py` UDIFF + legacy F&O bhavcopy and NSE ind_close incl. India VIX;
   `sources.py` archive URLs/downloaders; `store.py` Parquet per day + manifest;
