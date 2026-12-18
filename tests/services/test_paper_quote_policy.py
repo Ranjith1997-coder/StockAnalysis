@@ -113,10 +113,13 @@ def test_stop_uses_liquidation_debit_and_needs_two_cycles(monkeypatch):
     assert second.exit_reason == "STOP_LOSS"
 
 
-def _strict_redis(ticks, strike_gap_keys):
+def _strict_redis(ticks, strike_gap_keys, feed=None):
     redis = MagicMock()
+    feed = feed or {}
 
     def hget(key, field=None):
+        if key == "service:registry:market-data":
+            return feed.get(field)
         if key.startswith("data:sensibull:"):
             return json.dumps({"per_expiry_map": {"2026-07-21": {}}})
         if key.startswith("data:options_agg:"):
@@ -200,8 +203,12 @@ def test_strict_entry_gate_rejection_reasons(monkeypatch):
             )
         return pos, reasons
 
-    stale = _strict_ticks(time.time() - 60)
+    stale = _strict_ticks(time.time() - 300)
     assert run(stale) == (None, ["stale_quote"])
+
+    resting = _strict_ticks(time.time() - 90)
+    pos, reasons = run(resting)
+    assert pos is not None and reasons == []
 
     no_quote = _strict_ticks(time.time(), bid_ask={"24000.0_PE": (84.0, 0.0)})
     assert run(no_quote) == (None, ["no_quote"])
@@ -211,3 +218,47 @@ def test_strict_entry_gate_rejection_reasons(monkeypatch):
 
     thin = _strict_ticks(time.time(), qty=10)
     assert run(thin) == (None, ["insufficient_depth"])
+
+
+def test_feed_liveness_gate_rejects_degraded_or_silent_socket(monkeypatch):
+    monkeypatch.setenv("PAPER_ENTRY_QUOTE_GATE", "strict")
+    chain = [f"{s}.0_CE" for s in range(23800, 25300, 50)]
+    span = SpanCalculator(_nifty_instruments())
+    now_ts = time.time()
+    ticks = _strict_ticks(now_ts)
+
+    def run(feed):
+        reasons: list[str] = []
+        with patch.object(span, "calculate_margin", return_value=68578.86):
+            pos = build_position(
+                _strict_signal(), _strict_redis(ticks, chain, feed=feed), span,
+                PaperAccount(capital=1_000_000.0), now=datetime(2026, 7, 19, 10, 0),
+                rejection_reason=reasons,
+            )
+        return pos, reasons
+
+    assert run({"ws_watchdog_state": "suspect", "ws2_last_tick": str(now_ts - 1)})[1] == ["quote_feed_stale"]
+    assert run({"ws_watchdog_state": "degraded", "ws2_last_tick": str(now_ts - 1)})[1] == ["quote_feed_stale"]
+    assert run({"ws_watchdog_state": "normal", "ws2_last_tick": str(now_ts - 60)})[1] == ["quote_feed_stale"]
+    pos, reasons = run({"ws_watchdog_state": "normal", "ws2_last_tick": str(now_ts - 1)})
+    assert pos is not None and reasons == []
+
+
+def test_depth_caps_lots_instead_of_rejecting_the_order(monkeypatch):
+    monkeypatch.setenv("PAPER_ENTRY_QUOTE_GATE", "strict")
+    monkeypatch.setenv("PAPER_RISK_MODE", "r")
+    chain = [f"{s}.0_CE" for s in range(23800, 25300, 50)]
+    span = SpanCalculator(_nifty_instruments())
+    now_ts = time.time()
+    # top size 65 = exactly one lot; R sizing would ask for 2 lots
+    ticks = _strict_ticks(now_ts, qty=65)
+    feed = {"ws_watchdog_state": "normal", "ws2_last_tick": str(now_ts - 1)}
+    with patch.object(span, "calculate_margin", return_value=68578.86):
+        position = build_position(
+            _strict_signal(), _strict_redis(ticks, chain, feed=feed), span,
+            PaperAccount(capital=1_000_000.0), now=datetime(2026, 7, 19, 10, 0),
+        )
+    assert position is not None
+    assert position.legs[0].lots == 1
+    assert position.depth_capped is True
+    assert position.r_multiple < 0.6          # one lot's max loss / 10k

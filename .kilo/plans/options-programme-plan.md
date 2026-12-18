@@ -203,6 +203,19 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 — **Watchdog enforce acted live** (two WS2 stalls 10:14/10:15,
+  reconnects at 10:14:38 and 10:16:09, recovered in 15 s each) and the
+  in-session instrument-refresh fix held (only a pre-open refresh at 09:03).
+  First quote-gate calibration pass: `stale_quote` rejected resting wing books
+  that had not ticked for 129–1330 s (BANKNIFTY 65200CE, SENSEX 81500PE) and
+  `insufficient_depth` rejected every BANKNIFTY/SENSEX retry (top size 30 <
+  order qty 60; top 20 < 80). Fixes: entry freshness is now socket liveness
+  (`socket_feed_healthy`) + 120 s per-leg sanity; R-sized orders are capped to
+  displayed top-of-book depth (`depth_capped`, reject only < 1 lot);
+  fallback lots corrected to live values (NIFTY 65, BANKNIFTY 30, SENSEX 20/25
+  per expiry); replaced sockets are retired so late callbacks cannot reset the
+  new socket's state (WS2 reconnect race); `depth_capped` recorded on
+  decisions/ledger.
 - 2026-12-17 — **Overview header simplified + live after-hours world/commodity quotes**:
   removed Market Pulse scrubber (cycle dropdown, ◀▶, Live, date); header
   shows LIVE · updated / Market closed · final snapshot; `lib/market_hours.py`

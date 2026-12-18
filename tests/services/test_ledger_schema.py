@@ -20,7 +20,7 @@ def _position() -> PaperPosition:
         status="CLOSED", exit_timestamp=20.0, exit_premium=50.0, pnl=-25.0,
         exit_reason="STOP_LOSS", signal_source="RANGE_BOUND_SETUP", signal_score=1.0,
         signal_context={}, risk_unit=10000.0, max_loss_per_lot=5000.0, r_multiple=0.25,
-        risk_flag="over_risk_unit", mark_policy="mid", trigger_reason="STOP_LOSS",
+        risk_flag="over_risk_unit", depth_capped=True, mark_policy="mid", trigger_reason="STOP_LOSS",
         trigger_streak=2, settlement_source="OFFICIAL_CLOSE", settlement_value=23800.0,
         settlement_charges=9.375, entry_spot=24500.0,
     )
@@ -62,6 +62,7 @@ def test_init_db_migrates_legacy_schema(tmp_path, monkeypatch):
     assert row["settlement_charges"] == 9.375
     assert row["entry_spot"] == 24500.0
     assert row["trigger_streak"] == 2
+    assert row["depth_capped"] == 1
     legs = json.loads(row["legs_json"])
     assert legs[0]["current_source"] == "mid"
     assert legs[0]["last_mark_ts"] == 123.0

@@ -63,7 +63,8 @@ def test_business_dte_skips_weekends_when_calendar_fails():
 def test_tick_and_lot_fallbacks():
     assert conv.tick_size("NIFTY") == 0.05
     assert conv.tick_size("UNKNOWN") == conv.DEFAULT_TICK_SIZE
-    assert conv.lot_size_fallback("BANKNIFTY") == 35
+    assert conv.lot_size_fallback("BANKNIFTY") == 30
+    assert conv.lot_size_fallback("NIFTY") == 65
     assert conv.lot_size_fallback("UNKNOWN", default=50) == 50
 
 

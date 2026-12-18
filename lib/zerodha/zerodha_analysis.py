@@ -56,6 +56,8 @@ class ZerodhaTickerManager:
         # WS2: options only (366 tokens)
         self._options_connected = False
         self._kt_options: KiteTicker | None = None
+        # Sockets replaced by a reconnect; late callbacks from them are ignored.
+        self._retired_sockets: list = []
 
         self.max_retries = 50
         self.retry_delay = 5
@@ -256,6 +258,7 @@ class ZerodhaTickerManager:
                 old = self._kt_base
                 self._kt_base = None
                 if old:
+                    self._retire_socket(old)
                     try:
                         old.close()
                     except Exception as e:
@@ -287,6 +290,7 @@ class ZerodhaTickerManager:
                 old = self._kt_options
                 self._kt_options = None
                 if old:
+                    self._retire_socket(old)
                     try:
                         old.close()
                     except Exception as e:
@@ -306,6 +310,29 @@ class ZerodhaTickerManager:
                 self._ws_reconnect_counts["ws2"] += 1
             logger.info("[ZerodhaWS] ws2 reconnect reason=%s ok=%s", reason, ok)
             return ok
+
+    def _retire_socket(self, ws) -> None:
+        """Detach and remember a replaced socket so late callbacks are ignored.
+
+        force_reconnect_* closes the old socket and connects a new one; the old
+        socket's close/error/ticks can fire afterwards (2026-12-18: two WS2
+        reconnects 2 minutes apart). Those late callbacks must not touch the
+        new socket's state, subscriptions or the tick processor.
+        """
+        if ws is None:
+            return
+        for attr in ("on_connect", "on_close", "on_error", "on_ticks",
+                     "on_reconnect", "on_noreconnect"):
+            try:
+                setattr(ws, attr, lambda *a, **k: None)
+            except Exception as exc:
+                logger.debug("[ZerodhaWS] detach %s failed: %s", attr, exc)
+        self._retired_sockets.append(ws)
+        if len(self._retired_sockets) > 16:
+            self._retired_sockets = self._retired_sockets[-16:]
+
+    def _is_retired_socket(self, ws) -> bool:
+        return ws is not None and any(ws is old for old in self._retired_sockets)
 
     def force_reconnect_both(self, reason="watchdog"):
         with self._ws_lock:
@@ -704,6 +731,9 @@ class ZerodhaTickerManager:
     # ─── WS1 Callbacks (base — equity + index) ─────────────────────────
 
     def on_connect_base(self, ws, response):
+        if self._is_retired_socket(ws):
+            logger.debug("[ZerodhaWS] ignoring stale WS1 callback (socket replaced)")
+            return
         self._base_connected = True
         self._connected_since_mono["ws1"] = time.monotonic()
         logger.info(f"WS1 (base) connected. Response: {response}")
@@ -741,22 +771,34 @@ class ZerodhaTickerManager:
             logger.info(f"WS1 (base) subscribed to {len(all_base_tokens)} tokens ({mode_label})")
 
     def on_close_base(self, ws, code, reason):
+        if self._is_retired_socket(ws):
+            logger.debug("[ZerodhaWS] ignoring stale WS1 callback (socket replaced)")
+            return
         self._base_connected = False
         self._connected_since_mono["ws1"] = 0.0
         logger.info(f"WS1 (base) closed. Code: {code}, Reason: {reason}")
         self.signal_tick_processor_stop()
 
     def on_error_base(self, ws, code, reason):
+        if self._is_retired_socket(ws):
+            logger.debug("[ZerodhaWS] ignoring stale WS1 callback (socket replaced)")
+            return
         logger.error(f"WS1 (base) error. Code: {code}, Reason: {reason}")
         self.signal_tick_processor_stop()
         if "403" in str(reason):
             self._trigger_reauth()
 
     def on_reconnect_base(self, ws, attempts_count):
+        if self._is_retired_socket(ws):
+            logger.debug("[ZerodhaWS] ignoring stale WS1 callback (socket replaced)")
+            return
         self.reconnect_attempts = attempts_count
         logger.info(f"WS1 (base) reconnected. Attempt: {attempts_count}")
 
     def on_noreconnect_base(self, ws):
+        if self._is_retired_socket(ws):
+            logger.debug("[ZerodhaWS] ignoring stale WS1 callback (socket replaced)")
+            return
         self._base_connected = False
         logger.error(f"WS1 (base) — all {self.max_retries} reconnect attempts exhausted")
         try:
@@ -771,6 +813,9 @@ class ZerodhaTickerManager:
     # ─── WS2 Callbacks (options only) ──────────────────────────────────
 
     def on_connect_options(self, ws, response):
+        if self._is_retired_socket(ws):
+            logger.debug("[ZerodhaWS] ignoring stale WS2 callback (socket replaced)")
+            return
         self._options_connected = True
         self._connected_since_mono["ws2"] = time.monotonic()
         logger.info(f"WS2 (options) connected. Response: {response}")
@@ -789,16 +834,25 @@ class ZerodhaTickerManager:
         self._options_subscribed_once = True
 
     def on_close_options(self, ws, code, reason):
+        if self._is_retired_socket(ws):
+            logger.debug("[ZerodhaWS] ignoring stale WS2 callback (socket replaced)")
+            return
         self._options_connected = False
         self._connected_since_mono["ws2"] = 0.0
         logger.info(f"WS2 (options) closed. Code: {code}, Reason: {reason}")
 
     def on_error_options(self, ws, code, reason):
+        if self._is_retired_socket(ws):
+            logger.debug("[ZerodhaWS] ignoring stale WS2 callback (socket replaced)")
+            return
         logger.error(f"WS2 (options) error. Code: {code}, Reason: {reason}")
         if "403" in str(reason):
             self._trigger_reauth()
 
     def on_reconnect_options(self, ws, attempts_count):
+        if self._is_retired_socket(ws):
+            logger.debug("[ZerodhaWS] ignoring stale WS2 callback (socket replaced)")
+            return
         logger.info(f"WS2 (options) reconnected. Attempt: {attempts_count}")
         # Re-subscribe options after reconnect
         if self.live_options_engine is not None:
@@ -806,6 +860,9 @@ class ZerodhaTickerManager:
             threading.Thread(target=self.subscribe_live_options, args=(False,), daemon=True).start()
 
     def on_noreconnect_options(self, ws):
+        if self._is_retired_socket(ws):
+            logger.debug("[ZerodhaWS] ignoring stale WS2 callback (socket replaced)")
+            return
         self._options_connected = False
         logger.error(f"WS2 (options) — all {self.max_retries} reconnect attempts exhausted")
         try:
@@ -824,9 +881,13 @@ class ZerodhaTickerManager:
         self._ingest_ticks("ws1", ticks)
 
     def on_ticks_ws1(self, ws, ticks):
+        if self._is_retired_socket(ws):
+            return
         self._ingest_ticks("ws1", ticks)
 
     def on_ticks_ws2(self, ws, ticks):
+        if self._is_retired_socket(ws):
+            return
         self._ingest_ticks("ws2", ticks)
 
     def _ingest_ticks(self, socket, ticks):

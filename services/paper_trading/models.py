@@ -234,6 +234,7 @@ class PaperPosition:
     max_loss_per_lot: float = 0.0
     r_multiple: float = 0.0             # max_loss_total / risk_unit
     risk_flag: str = ""                 # "" | "over_risk_unit"
+    depth_capped: bool = False          # lots reduced to displayed top-of-book depth
     settlement_source: str = ""         # "OFFICIAL_CLOSE" | "LAST_TICK" | ""
     settlement_value: float = 0.0
     settlement_charges: float = 0.0     # exercise STT on ITM long legs

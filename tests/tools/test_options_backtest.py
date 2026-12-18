@@ -365,6 +365,6 @@ def test_replay_lot_sizes_fall_back_to_conventions():
     from tools.options_backtest.simulate import resolve_lot_sizes
 
     assert resolve_lot_sizes(["NIFTY", "BANKNIFTY", "SENSEX"]) == {
-        "NIFTY": 75, "BANKNIFTY": 35, "SENSEX": 20,
+        "NIFTY": 65, "BANKNIFTY": 30, "SENSEX": 20,
     }
     assert resolve_lot_sizes(["SENSEX"], {"SENSEX": 10}) == {"SENSEX": 10}

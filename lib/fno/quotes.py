@@ -5,9 +5,13 @@ prices with no age, spread or size check. A leg that last printed ten minutes
 ago in an illiquid wing could trigger a stop or be filled at a price nobody
 would trade at.
 
-Policies (Phase 0 INT-4):
-- entry: two-sided, quote received <= 10 s ago, spread <= max(2 ticks, 2.5 %),
-  top-of-book size >= order quantity
+Policies (Phase 0 INT-4, recalibrated 2026-12-18):
+- entry: two-sided, spread <= max(2 ticks, 2.5 %), socket feed healthy
+  (watchdog state normal + ws2 tick within WS_FEED_MAX_AGE_S), and the leg
+  quote itself within ENTRY_QUOTE_MAX_AGE_S (a long sanity limit, 120 s).
+  Zerodha sends ticks only when a book changes, so an untraded wing's resting
+  quote has no recent tick while it is still valid; feed liveness belongs to
+  the socket (see socket_feed_healthy), not to each leg.
 - mark: two-sided, <= 60 s old, spread <= max(5 ticks, 10 %)
 
 A quote is "received" when market-data stored the tick (``recv_ts``), not when
@@ -34,7 +38,9 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-ENTRY_QUOTE_MAX_AGE_S = _env_float("QUOTE_ENTRY_MAX_AGE_S", 10.0)
+ENTRY_QUOTE_MAX_AGE_S = _env_float("QUOTE_ENTRY_MAX_AGE_S", 120.0)
+WS_FEED_MAX_AGE_S = _env_float("QUOTE_WS_FEED_MAX_AGE_S", 10.0)
+WS_FEED_CLOCK_SKEW_S = 15.0
 MARK_QUOTE_MAX_AGE_S = _env_float("QUOTE_MARK_MAX_AGE_S", 60.0)
 STALE_HOLD_S = _env_float("QUOTE_STALE_HOLD_S", 120.0)
 ENTRY_MAX_SPREAD_FRAC = _env_float("QUOTE_ENTRY_MAX_SPREAD_FRAC", 0.025)
@@ -84,6 +90,27 @@ def max_spread_ticks(
     if mid <= 0 or tick_size <= 0:
         return floor_ticks
     return max(floor_ticks, (frac * mid) / tick_size)
+
+
+def socket_feed_healthy(state, last_tick_ts, now: float,
+                        max_age_s: float = WS_FEED_MAX_AGE_S,
+                        clock_skew_s: float = WS_FEED_CLOCK_SKEW_S) -> tuple[bool, str]:
+    """Options-feed liveness from market-data's watchdog telemetry.
+
+    Healthy means watchdog state ``normal`` and the last WS2 tick is fresh.
+    This is the real frozen-feed detector; ``recv_ts`` per leg cannot tell an
+    unchanged resting book from a dead socket.
+    """
+    st = (state or "").strip().lower()
+    try:
+        age = float(now) - float(last_tick_ts)
+    except (TypeError, ValueError):
+        return False, f"watchdog state={st or 'missing'}, ws2_last_tick missing"
+    if st != "normal":
+        return False, f"watchdog state={st or 'missing'} (ws2 tick age {age:.1f}s)"
+    if age < -clock_skew_s or age > max_age_s:
+        return False, f"ws2_last_tick age {age:.1f}s (limit {max_age_s:g}s)"
+    return True, f"state=normal ws2 tick age {age:.1f}s"
 
 
 @dataclass(frozen=True)

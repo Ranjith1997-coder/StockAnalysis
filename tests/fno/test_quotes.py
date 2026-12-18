@@ -9,6 +9,7 @@ from lib.fno.quotes import (
     MARK_QUOTE_MAX_AGE_S,
     LegQuote,
     max_spread_ticks,
+    socket_feed_healthy,
 )
 
 NOW = 1_000_000.0
@@ -81,7 +82,29 @@ def test_entry_requires_fresh_quote_and_size():
     assert q.entry_ok(NOW, min_qty=151) is False
     stale = LegQuote.from_tick(_tick(recv_ts=NOW - ENTRY_QUOTE_MAX_AGE_S - 1))
     assert stale.entry_ok(NOW) is False
-    assert stale.mark_ok(NOW) is True
+    assert stale.mark_ok(NOW) is False
+
+
+def test_unchanged_resting_quote_passes_entry_sanity_but_not_mark():
+    # 90 s since the last tick on this leg: a resting wing book is still
+    # acceptable for entry (liveness is socket-level) but not for a mid mark.
+    resting = LegQuote.from_tick(_tick(recv_ts=NOW - 90))
+    assert resting.entry_ok(NOW) is True
+    assert resting.mark_ok(NOW) is False
+
+
+def test_socket_feed_healthy_requires_normal_state_and_fresh_tick():
+    ok, detail = socket_feed_healthy("normal", NOW - 1.5, NOW)
+    assert ok is True and "age 1.5" in detail
+    for state in ("suspect", "degraded", "closed", "", None):
+        ok, detail = socket_feed_healthy(state, NOW - 1.5, NOW)
+        assert ok is False, state
+    ok, _ = socket_feed_healthy("normal", NOW - 30.0, NOW)
+    assert ok is False                      # socket silence > 10 s
+    ok, _ = socket_feed_healthy("normal", None, NOW)
+    assert ok is False                      # telemetry missing
+    ok, _ = socket_feed_healthy("normal", NOW + 60, NOW)
+    assert ok is False                      # impossible future tick
 
 
 def test_mark_ages_out_and_wide_spreads_fail():

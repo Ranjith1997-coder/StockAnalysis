@@ -38,10 +38,13 @@ TICK_SIZES = {
 DEFAULT_TICK_SIZE = 0.05
 
 # Used only when no instrument master / point-in-time snapshot is available
-# (research tools). Live code reads lot sizes from instruments/SPAN.
+# (research tools). Live code reads lot sizes from instruments/SPAN per expiry.
+# Observed from the exchange dump 2026-12-18: NIFTY 65, BANKNIFTY 30, SENSEX 20
+# or 25 depending on expiry (SENSEX changed lot size) — never treat these
+# fallbacks as authority for a trade or a backtest; DAT-1 refdata replaces them.
 FALLBACK_LOT_SIZES = {
-    "NIFTY": 75,
-    "BANKNIFTY": 35,
+    "NIFTY": 65,
+    "BANKNIFTY": 30,
     "SENSEX": 20,
 }
 

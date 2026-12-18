@@ -70,7 +70,7 @@ def test_trace_entry_outcome_and_summary():
 
 def test_builder_rejection_records_failing_quote_check(monkeypatch):
     monkeypatch.setenv("PAPER_ENTRY_QUOTE_GATE", "strict")
-    ticks = _strict_ticks(time.time() - 60)
+    ticks = _strict_ticks(time.time() - 300)
     span = SpanCalculator(_nifty_instruments())
     trace = Trace("paper_trading.handle_entry_signal")
     reasons: list[str] = []
@@ -89,8 +89,8 @@ def test_builder_rejection_records_failing_quote_check(monkeypatch):
     check = quotes["checks"][0]["id"]
     assert check == "stale_quote"
     fail = quotes["checks"][0]
-    assert fail["observed"]["age_s"] >= 59 and fail["threshold"] == {"age_s": 10}
-    assert "old (limit 10s)" in doc["summary"]
+    assert fail["observed"]["age_s"] >= 299 and fail["threshold"] == {"age_s": 120}
+    assert "old (limit 120s)" in doc["summary"]
     structure = _stage(doc, "structure")
     assert structure["status"] == "pass" and any(c["id"] == "expiry" for c in structure["checks"])
     assert _stage(doc, "sizing")["status"] == "skipped"

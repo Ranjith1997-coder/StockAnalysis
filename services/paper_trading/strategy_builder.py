@@ -342,6 +342,22 @@ def _min_pop_from_env() -> float:
         return 0.0
 
 
+def entry_feed_health(redis, now_ts: float) -> tuple[bool, str]:
+    """Options-feed liveness from market-data's watchdog telemetry.
+
+    Absent telemetry (replay / unit tests without the registry) is treated as
+    healthy; present telemetry must say state=normal with a fresh WS2 tick.
+    A per-leg tick age cannot tell an unchanged resting book from a dead feed.
+    """
+    from lib.fno.quotes import socket_feed_healthy
+
+    state = redis.hget("service:registry:market-data", "ws_watchdog_state")
+    last_tick = redis.hget("service:registry:market-data", "ws2_last_tick")
+    if state is None and last_tick is None:
+        return True, "telemetry unavailable"
+    return socket_feed_healthy(state, last_tick, now_ts)
+
+
 def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
                     account: PaperAccount, mode: str = "intraday",
                     risk_scale: float = 1.0, now: Optional[datetime] = None,
@@ -362,7 +378,8 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         "pop_gate_no_dte": "structure", "no_strikes": "structure",
         "no_lot_size": "structure", "span_unavailable": "structure",
         "illiquid_strike": "quotes", "no_quote": "quotes", "stale_quote": "quotes",
-        "wide_spread": "quotes", "no_price": "quotes", "no_greeks": "quotes",
+        "quote_feed_stale": "quotes", "wide_spread": "quotes",
+        "no_price": "quotes", "no_greeks": "quotes",
         "unhedged_structure": "sizing", "credit_exceeds_width": "sizing",
         "risk_unit_exceeded": "sizing", "insufficient_capital": "sizing",
         "insufficient_depth": "sizing",
@@ -471,10 +488,13 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
             trace.check("structure", "pop_gate", "pass", label="POP gate",
                         observed=f"{gate_pop:.0%}")
 
-    from lib.fno.quotes import LegQuote
+    from lib.fno.quotes import ENTRY_QUOTE_MAX_AGE_S, LegQuote
 
     strict_quotes = os.environ.get("PAPER_ENTRY_QUOTE_GATE", "strict").strip().lower() == "strict"
     now_ts = time.time()
+    feed_ok, feed_detail = (True, "")
+    if strict_quotes:
+        feed_ok, feed_detail = entry_feed_health(redis, now_ts)
     filled_legs: list[FilledLeg] = []
     leg_quotes: list[LegQuote] = []
     quotes_ctx: list[dict] = []
@@ -488,18 +508,25 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
                            summary=f"No tick for {planned.strike:g}{planned.option_type}")
         quote = LegQuote.from_tick(tick)
         if strict_quotes:
+            if not feed_ok:
+                return _reject("quote_feed_stale", label="Options feed liveness",
+                               observed={"detail": feed_detail},
+                               threshold={"watchdog_state": "normal", "ws_feed_max_age_s": 10},
+                               summary=f"Options feed not healthy: {feed_detail}")
             if not quote.two_sided:
                 return _reject("no_quote", label=f"{planned.strike:g}{planned.option_type} ({planned.side})",
                                observed={"bid": quote.bid, "ask": quote.ask},
                                summary=f"{planned.strike:g}{planned.option_type} not two-sided (bid {quote.bid:g}, ask {quote.ask:g})")
             age = quote.age_s(now_ts)
-            if age is None or age > 10.0:
+            if age is None or age > ENTRY_QUOTE_MAX_AGE_S:
                 return _reject("stale_quote", label=f"{planned.strike:g}{planned.option_type} ({planned.side})",
                                observed={"age_s": round(age, 1) if age is not None else None},
-                               threshold={"age_s": 10},
-                               summary=(f"{planned.strike:g}{planned.option_type} quote {age:.1f}s old (limit 10s)"
+                               threshold={"age_s": ENTRY_QUOTE_MAX_AGE_S},
+                               summary=(f"{planned.strike:g}{planned.option_type} quote {age:.1f}s old "
+                                        f"(limit {ENTRY_QUOTE_MAX_AGE_S:g}s)"
                                         if age is not None else
-                                        f"{planned.strike:g}{planned.option_type} quote age unknown (missing recv_ts, limit 10s)"))
+                                        f"{planned.strike:g}{planned.option_type} quote age unknown "
+                                        f"(missing recv_ts, limit {ENTRY_QUOTE_MAX_AGE_S:g}s)"))
             if not quote.entry_spread_ok:
                 from lib.fno.quotes import ENTRY_MAX_SPREAD_FRAC, ENTRY_MIN_SPREAD_TICKS, max_spread_ticks
                 limit_ticks = max_spread_ticks(quote.mid or 0.0, quote.tick_size,
@@ -535,7 +562,8 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
             trace.check("quotes", f"{planned.strike:g}_{planned.option_type}", "pass",
                         label=f"{planned.strike:g}{planned.option_type} ({planned.side})",
                         observed=obs,
-                        threshold={"age_s": 10, "max_spread_frac": 0.025} if strict_quotes else None)
+                        threshold={"age_s": ENTRY_QUOTE_MAX_AGE_S,
+                                   "max_spread_frac": 0.025} if strict_quotes else None)
             quotes_ctx.append({**obs, "strike": planned.strike,
                                "option_type": planned.option_type, "side": planned.side,
                                "ltp": tick.get("ltp"), "iv": tick.get("iv"),
@@ -640,22 +668,48 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
                        summary=f"Margin/lot ₹{margin_per_lot:,.0f} vs headroom ₹{max(headroom, 0):,.0f} → 0 lots")
 
     qty = lot_size * lots
-    if strict_quotes and any(min(q.bid_qty, q.ask_qty) < qty for q in leg_quotes):
-        thin = next((q for q in leg_quotes if min(q.bid_qty, q.ask_qty) < qty), None)
-        thin_idx = leg_quotes.index(thin) if thin is not None else 0
-        thin_planned = planned_legs[thin_idx] if thin_idx < len(planned_legs) else None
-        top = min(thin.bid_qty, thin.ask_qty) if thin is not None else None
-        return _reject("insufficient_depth", label="Top-of-book depth",
-                       observed={"order_qty": qty, "top_size": top},
-                       threshold={"min_qty": qty},
-                       summary=(f"Top size {top} < order qty {qty} at "
-                                f"{thin_planned.strike:g}{thin_planned.option_type}"
-                                if thin_planned is not None else
-                                f"Top size below order qty {qty}"))
+    depth_capped = False
+    if strict_quotes:
+        binding = None
+        depth_lots = lots
+        for q, planned in zip(leg_quotes, planned_legs):
+            avail = q.bid_qty if planned.side == "SELL" else q.ask_qty
+            avail_lots = int(avail // lot_size) if lot_size else 0
+            if avail_lots < depth_lots:
+                depth_lots = avail_lots
+                binding = (planned, avail)
+        if depth_lots < 1:
+            planned, avail = binding if binding else (None, 0)
+            where = f" at {planned.strike:g}{planned.option_type}" if planned is not None else ""
+            return _reject("insufficient_depth", label="Top-of-book depth",
+                           observed={"order_qty": qty, "top_size": avail, "lot_size": lot_size},
+                           threshold={"min_lots": 1},
+                           summary=f"Top size {avail} < 1 lot ({lot_size}){where}")
+        if depth_lots < lots:
+            lots_capped_from = lots
+            lots = depth_lots
+            depth_capped = True
+            qty = lot_size * lots
+            r_multiple = (ml_per_lot * lots / risk_unit) if risk_unit else 0.0
+            logger.info(f"[strategy_builder] {symbol} {signal.strategy} depth-capped "
+                        f"{lots_capped_from} -> {lots} lot(s) "
+                        f"(binding top depth {binding[1] if binding else '?'})")
+            if details is not None:
+                details["lots"] = lots
+                details["r_multiple"] = r_multiple
+                details["lots_capped_from"] = lots_capped_from
+    if details is not None:
+        details["depth_capped"] = depth_capped
     if trace is not None:
-        min_depth = min((min(q.bid_qty, q.ask_qty) for q in leg_quotes), default=None)
+        depth_pairs = [(q.bid_qty if p.side == "SELL" else q.ask_qty)
+                       for q, p in zip(leg_quotes, planned_legs)]
+        min_depth = min(depth_pairs, default=None)
+        trace.context.setdefault("sizing", {})
+        trace.context["sizing"]["lots"] = lots
+        trace.context["sizing"]["r_multiple"] = round(r_multiple, 4)
         trace.context["sizing"]["order_qty"] = qty
         trace.context["sizing"]["min_depth"] = min_depth
+        trace.context["sizing"]["depth_capped"] = depth_capped
         trace.check("sizing", "r_math", "pass", label="Sizing (R)",
                     observed={"lots": lots, "r_multiple": round(r_multiple, 3),
                               "risk_flag": risk_flag or None},
@@ -664,8 +718,9 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
                     note=(f"lots = floor(R / max_loss_per_lot) = floor({risk_unit:g} / {ml_per_lot:g})"
                           if risk_unit and ml_per_lot else None))
         trace.check("sizing", "depth", "pass", label="Top-of-book depth",
-                    observed={"order_qty": qty, "min_top_size": min_depth},
-                    threshold={"min_qty": qty})
+                    observed={"order_qty": qty, "min_top_size": min_depth,
+                              "depth_capped": depth_capped},
+                    threshold={"min_lots": 1})
     exchange_pct = exchange_charges_pct_for(symbol)
     entry_costs = compute_entry_costs(filled_legs, qty, exchange_charges_pct=exchange_pct)
     entry_credit = compute_entry_credit(filled_legs, qty, entry_costs)
@@ -699,6 +754,7 @@ def build_position(signal: EntrySignal, redis, span_calculator: SpanCalculator,
         max_loss_per_lot=ml_per_lot,
         r_multiple=r_multiple,
         risk_flag=risk_flag,
+        depth_capped=depth_capped,
         entry_spot=float(spot_value or 0.0),
     )
 
