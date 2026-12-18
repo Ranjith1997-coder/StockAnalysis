@@ -4,6 +4,8 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+User=hacker
+Group=hacker
 WorkingDirectory=/home/hacker/StockAnalysis
 EnvironmentFile=-/home/hacker/StockAnalysis/.env
 ExecStart=/bin/bash /home/hacker/StockAnalysis/scripts/backup_push.sh

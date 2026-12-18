@@ -4,6 +4,8 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+User=hacker
+Group=hacker
 WorkingDirectory=/home/hacker/StockAnalysis
 Environment=PYTHONPATH=/home/hacker/StockAnalysis
 ExecStart=/home/hacker/StockAnalysis/.venv/bin/python -m tools.eod_warehouse.daily
