@@ -203,6 +203,14 @@ live execution — the box currently has no runtime protection.
 
 ## Progress log
 
+- 2026-12-18 (late) — **MFIV engine + D1 diagnostic**: `tools/research/mfiv.py`
+  (Tier 1–3 gates, parity forward w/ future cross-check, K0 strip, CM7/14/30)
+  built; 731 days MFIV history saved (`derived/eod_mfiv_history.parquet`;
+  cm30 coverage NIFTY 99.7%, BANKNIFTY 78%, SENSEX 11.7% — SENSEX needs study).
+  **D1 NIFTY vs India VIX (n=729): r=0.939, median|diff|=0.83 vol pts, RMS 1.49,
+  bias −1.08 pts → FAILS the pre-set tolerance (r≥0.975, ≤0.60, −0.15..−0.45).**
+  Likely causes: volume/OI wing truncation (tail puts cut early), two-dead-stop
+  rule, CLOSE vs VIX mid, CM30 bracketing/min-front. Diagnose before H-005.
 - 2026-12-18 (night) — **Critique follow-up round 2**: BSE SENSEX UDIFF ingestion
   (`options_bse`, plain `.CSV` URL + headers; 2024-07-08..2026-12-18 backfill in
   progress; 2025-08-27 parse warning to refetch) and **SENSEX daily OHLC** from
