@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import subprocess
+import json
 from pathlib import Path
 
 from lib import heartbeat
@@ -67,6 +68,10 @@ def test_backup_script_fails_loud_without_target(tmp_path):
     )
     assert out.returncode != 0
     assert "BACKUP_TARGET" in out.stderr
+    status = json.loads((root / "data" / "ops" / "backup_status.json").read_text())
+    assert status["last_push_ok"] is False
+    assert status["target_configured"] is False
+    assert status["reason"] == "TARGET_UNSET"
 
 
 def test_backup_restore_drill_passes_and_detects_corruption(tmp_path):
@@ -84,6 +89,10 @@ def test_backup_restore_drill_passes_and_detects_corruption(tmp_path):
     drill = Path(__file__).resolve().parents[2] / "scripts" / "backup_restore_drill.sh"
     env = {"ROOT": str(root), "BACKUP_TARGET": str(target), "PATH": "/usr/bin:/bin"}
     subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=True)
+    status = json.loads((root / "data" / "ops" / "backup_status.json").read_text())
+    assert status["last_push_ok"] is True
+    assert status["target_configured"] is True
+    assert "last_push_ts" in status
     pq.write_table(pa.table({"x": [1, 2]}), target / "data" / "sample.parquet")
     out = subprocess.run(
         ["bash", str(drill), str(target)],
@@ -92,6 +101,9 @@ def test_backup_restore_drill_passes_and_detects_corruption(tmp_path):
     )
     assert out.returncode == 0, out.stderr + out.stdout
     assert "PASS" in out.stdout
+    status = json.loads((root / "data" / "ops" / "backup_status.json").read_text())
+    assert status["last_restore_drill_ok"] is True
+    assert status["last_push_ok"] is True
 
     (target / "data" / "bad.parquet").write_bytes(b"not a parquet file")
     bad = subprocess.run(
@@ -101,3 +113,5 @@ def test_backup_restore_drill_passes_and_detects_corruption(tmp_path):
     )
     assert bad.returncode != 0
     assert "FAIL" in bad.stdout
+    status = json.loads((root / "data" / "ops" / "backup_status.json").read_text())
+    assert status["last_restore_drill_ok"] is False

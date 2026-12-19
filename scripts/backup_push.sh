@@ -5,8 +5,15 @@ set -euo pipefail
 
 ROOT="${ROOT:-/home/hacker/StockAnalysis}"
 TARGET="${BACKUP_TARGET:-}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PYBIN="${PYTHON:-python3}"
+
+write_status() {
+  "$PYBIN" "$SCRIPT_DIR/backup_status.py" "$ROOT" --kind push --ok "$1" --target-configured "$2" --reason "${3:-}"
+}
 
 if [ -z "$TARGET" ]; then
+  write_status 0 0 TARGET_UNSET || true
   echo "[backup] ERROR: BACKUP_TARGET not set — refusing to report a successful backup" >&2
   exit 2
 fi
@@ -19,9 +26,12 @@ shopt -s nullglob
 for db in "$ROOT"/data/*.db; do ITEMS+=("$db"); done
 
 if [ ${#ITEMS[@]} -eq 0 ]; then
+  write_status 0 1 NOTHING_TO_BACKUP || true
   echo "[backup] ERROR: nothing to back up under $ROOT" >&2
   exit 2
 fi
+
+trap 'rc=$?; if [ $rc -ne 0 ]; then write_status 0 1 BACKUP_FAILED || true; fi' EXIT
 
 case "$TARGET" in
   *:*) REMOTE=1 ;;
@@ -54,4 +64,5 @@ else
   cp "$MANIFEST" "$TARGET/.backup_manifest.txt"
 fi
 rm -f "$MANIFEST"
+write_status 1 1 ""
 echo "[backup] $STAMP copied ${#ITEMS[@]} item(s) to $TARGET"

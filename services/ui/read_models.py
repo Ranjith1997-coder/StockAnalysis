@@ -40,7 +40,7 @@ from lib.alerts import (
     list_alerts,
 )
 from lib.daily_info import list_daily_dates, load_daily_info
-from lib.fno.event_calendar import get_event_status
+from lib.fno.event_calendar import get_event_status, get_upcoming_events
 from lib.fno.option_math import daily_expected_move, expected_move_sigma
 from lib import live_quotes, market_hours, score_index, sector_rrg
 from lib.pulse import (
@@ -1545,6 +1545,16 @@ def get_global_health(redis, settings: Settings, now: datetime | None = None) ->
         )
         backup = _backup_status(settings)
         event = _event_today(settings, now)
+        next_event = None
+        up_path = Path(settings.data_dir) / "events_2027.csv"
+        upcoming = get_upcoming_events(now.date(), 366, up_path if up_path.exists() else None)
+        for ev in upcoming:
+            if ev["event_date"] > now.date().isoformat():
+                next_event = {
+                    "event_date": ev["event_date"], "event_name": ev["event_name"],
+                    "tier": ev["tier"], "is_tentative": ev["is_tentative"],
+                }
+                break
         return {
             "schema_version": SCHEMA_VERSION,
             "data_health": data_health,
@@ -1559,6 +1569,7 @@ def get_global_health(redis, settings: Settings, now: datetime | None = None) ->
                 "stand_down": bool(event.get("stand_down_intraday")),
                 "has_tentative": bool(event.get("has_tentative")),
                 "events": event.get("events", []),
+                "next_event": next_event,
             },
         }
     return _ttl_cached("global_health", settings, now, 15.0, _load)
@@ -2110,3 +2121,15 @@ def get_cockpit(redis, settings: Settings, now: datetime | None = None) -> dict:
             "event_today": _event_today(settings, now),
         }
     return _ttl_cached("cockpit", settings, now, 10.0, _load)
+
+
+def get_upcoming_events_payload(settings: Settings, days: int = 14,
+                                now: datetime | None = None) -> dict:
+    now = _now(now)
+    days = max(1, min(int(days), 60))
+
+    def _load():
+        path = Path(settings.data_dir) / "events_2027.csv"
+        events = get_upcoming_events(now.date(), days, path if path.exists() else None)
+        return {"from_date": now.date().isoformat(), "days": days, "events": events}
+    return _ttl_cached(f"events_upcoming_{days}", settings, now, 60.0, _load)

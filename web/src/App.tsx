@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createChart, LineSeries } from 'lightweight-charts'
 import * as echarts from 'echarts'
-import { api, ApiError, epochToIso, fetchCockpit, fetchOpsHealth, fetchResearchGovernance, fmtAge, fmtDateIst, fmtInr, fmtIst, fmtNum, fmtTimeIst, istDay, type GlobalHealth, type Session } from './api'
+import { api, ApiError, epochToIso, fetchCockpit, fetchOpsHealth, fetchResearchGovernance, fetchUpcomingEvents, fmtAge, fmtDateIst, fmtInr, fmtIst, fmtNum, fmtTimeIst, istDay, type GlobalHealth, type Session } from './api'
 import {
   compareAlertGroupsByImportance,
   compareAlertsByImportance,
@@ -215,6 +215,24 @@ function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
   const overview = snapshot?.overview
   const indices: Json[] = overview?.indices ?? []
   const gate = overview?.entry_gate
+  const [eventsOpen, setEventsOpen] = useState(false)
+  const [upcoming, setUpcoming] = useState<Json | null>(null)
+  const [eventsErr, setEventsErr] = useState<string | null>(null)
+  const upcomingRows = (upcoming?.events as Json[] | undefined) ?? []
+
+  async function openEvents() {
+    setEventsOpen(true); setEventsErr(null)
+    try { setUpcoming(await fetchUpcomingEvents(14)) } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onAuthFail()
+      setEventsErr(err instanceof Error ? err.message : 'events load failed')
+    }
+  }
+  useEffect(() => {
+    if (!eventsOpen) return
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setEventsOpen(false) }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [eventsOpen])
 
   async function toggleGate() {
     const next = gate === 'PAUSED' ? 'OPEN' : 'PAUSED'
@@ -291,6 +309,9 @@ function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
           const opsOk = gh.auth_ok && gh.backup_ok
           const opsLabel = opsOk ? 'OK' : (!gh.auth_ok ? 'AUTH' : 'BACKUP')
           const evTitle = (ev?.events ?? []).map((e: any) => `${e.event_name} (${e.event_ts_ist})`).join('; ')
+          const ne = ev?.next_event as Json | null | undefined
+          const evFullTitle = [evTitle, ne ? `Next: ${ne.event_name} ${ne.event_date}${ne.is_tentative ? ' (tentative)' : ''}` : null]
+            .filter(Boolean).join(' · ') || 'No scheduled event'
           return (
             <>
               <button onClick={() => navigateTo(setTab, 'ops')}
@@ -298,9 +319,9 @@ function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
                 className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${dataTone}`}>
                 Data: {gh.data_health}{gh.data_health === 'DEGRADED' && gh.max_gap_sec !== null && gh.max_gap_sec !== undefined ? ` ${fmtNum(gh.max_gap_sec, 0)}s` : ''}
               </button>
-              <button onClick={() => navigateTo(setTab, 'ops')} title={evTitle || 'No scheduled event'}
+              <button onClick={() => void openEvents()} title={evFullTitle}
                 className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${evTone}`}>
-                Event: {evLabel}
+                Event: {evLabel}{ne ? ` · next ${String(ne.event_date).slice(5)}` : ''}
               </button>
               <button onClick={() => navigateTo(setTab, 'ops')}
                 title={opsOk ? 'Auth and backup OK' : `auth_ok=${gh.auth_ok} backup_ok=${gh.backup_ok}${gh.backup_reason ? ` (${gh.backup_reason})` : ''}`}
@@ -339,6 +360,42 @@ function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
           </button>
         ))}
       </nav>
+      {eventsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setEventsOpen(false)}>
+          <div className="max-h-[80vh] w-full max-w-3xl overflow-auto rounded-lg border border-slate-700 bg-slate-900 p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-slate-100">Upcoming events · next {upcoming?.days ?? 14} days</h2>
+              <button onClick={() => setEventsOpen(false)} className="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800">Close</button>
+            </div>
+            <ErrorBanner error={eventsErr} />
+            {!upcoming && !eventsErr && <div className="text-sm text-slate-500">Loading events…</div>}
+            {upcoming && upcomingRows.length === 0 && <div className="text-sm text-slate-500">No scheduled events in the next {upcoming.days ?? 14} days.</div>}
+            {upcomingRows.length > 0 && (
+              <table className="w-full text-sm">
+                <thead className="text-left text-xs uppercase text-slate-500">
+                  <tr><th className="py-1">Date</th><th>Time IST</th><th>Event</th><th>Region</th><th>Tier</th><th>Flags</th></tr>
+                </thead>
+                <tbody>
+                  {upcomingRows.map((e: Json, i: number) => (
+                    <tr key={i} className="border-t border-slate-800/60">
+                      <td className="py-1 font-mono text-xs">{String(e.event_date ?? '—')}</td>
+                      <td className="font-mono text-xs text-slate-400">{String(e.event_ts_ist ?? '').split(' ')[1] ?? '—'}</td>
+                      <td>{String(e.event_name ?? '—')}</td>
+                      <td className="text-xs text-slate-400">{String(e.region ?? '—')}</td>
+                      <td>T{e.tier}</td>
+                      <td className="space-x-1">
+                        {e.stand_down_intraday && <Pill className="bg-rose-500/15 text-rose-300 ring-rose-500/30">STAND-DOWN</Pill>}
+                        {e.is_tentative && <Pill className="bg-amber-500/15 text-amber-300 ring-amber-500/30">TENTATIVE</Pill>}
+                        {!e.stand_down_intraday && !e.is_tentative && <span className="text-slate-500">—</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
     </header>
   )
 }

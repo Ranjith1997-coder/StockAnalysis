@@ -134,7 +134,7 @@ def _seed_files(settings: Settings):
 def test_p0_endpoints_require_auth(tmp_path):
     client, _, _ = _make(tmp_path)
     for path in ("/api/v1/research/governance", "/api/v1/ops/health",
-                 "/api/v1/cockpit", "/api/v1/stream"):
+                 "/api/v1/cockpit", "/api/v1/stream", "/api/v1/events/upcoming"):
         assert client.get(path).status_code == 401
 
 
@@ -214,6 +214,7 @@ def test_sse_snapshot_keys_and_risk_limits(tmp_path, monkeypatch):
     assert snap["global_health"]["backup_ok"] is False
     assert snap["global_health"]["backup_reason"] == "NO_STATUS_FILE"
     assert "event_today" in snap["global_health"]
+    assert "next_event" in snap["global_health"]["event_today"]
     sa = snap["sa_live"]
     assert sa["status"] == "TRIGGERED"
     assert sa["bnf_pct_from_open"] == pytest.approx(0.1724, abs=0.005)
@@ -221,3 +222,15 @@ def test_sse_snapshot_keys_and_risk_limits(tmp_path, monkeypatch):
     assert sa["i15_pass"] is True
     assert snap["overview"]["risk_limits"]["max_positions"] == 4
     assert snap["overview"]["risk_limits"]["max_open_r"] == 5.0
+
+
+def test_upcoming_events_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setattr(rm, "_yf_live_quotes", lambda settings: None)
+    client, _, _ = _make(tmp_path)
+    _login(client)
+    resp = client.get("/api/v1/events/upcoming?days=14")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["days"] == 14 and body["from_date"]
+    assert isinstance(body["events"], list)
+    assert client.get("/api/v1/events/upcoming?days=999").status_code == 422

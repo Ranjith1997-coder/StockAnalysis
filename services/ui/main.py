@@ -81,6 +81,7 @@ from services.ui.read_models import (
     get_ops_state,
     get_overview,
     get_research_governance,
+    get_upcoming_events_payload,
     get_pulse_day,
     get_pulse_latest,
     get_pulse_snapshot,
@@ -580,6 +581,11 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
     @app.get("/api/v1/research/governance")
     async def research_governance(request: Request, session: Session = Depends(current_session)):
         return await _read(get_research_governance, _settings(request))
+
+    @app.get("/api/v1/events/upcoming")
+    async def events_upcoming(request: Request, days: int = Query(14, ge=1, le=60),
+                              session: Session = Depends(current_session)):
+        return await _read(get_upcoming_events_payload, _settings(request), days)
 
     @app.get("/api/v1/cockpit")
     async def cockpit(request: Request, session: Session = Depends(current_session)):

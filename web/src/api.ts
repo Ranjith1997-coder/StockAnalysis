@@ -97,6 +97,7 @@ export type GlobalHealth = {
     stand_down: boolean
     has_tentative: boolean
     events?: any[]
+    next_event?: { event_date: string; event_name: string; tier: string; is_tentative: boolean } | null
   }
 }
 
@@ -126,4 +127,8 @@ export function fetchOpsHealth(): Promise<Record<string, any>> {
 
 export function fetchCockpit(): Promise<Record<string, any>> {
   return api('/api/v1/cockpit')
+}
+
+export function fetchUpcomingEvents(days = 14): Promise<Record<string, any>> {
+  return api(`/api/v1/events/upcoming?days=${days}`)
 }

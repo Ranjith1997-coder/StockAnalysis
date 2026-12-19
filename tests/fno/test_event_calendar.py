@@ -76,3 +76,26 @@ def test_repo_events_2027_real_rows():
     tentative = get_event_status("2027-04-07")
     assert tentative["tier"] == "1" and tentative["has_tentative"] is True
     assert tentative["stand_down_intraday"] is False
+
+
+def test_upcoming_events_window_sort_cap_and_fallback(tmp_path):
+    from lib.fno.event_calendar import get_upcoming_events
+    rows = [
+        {"event_date": "2027-01-02", "event_ts_ist": "2027-01-02 10:00", "event_name": "B",
+         "region": "India", "tier": "2", "stand_down_intraday": "false",
+         "is_tentative": "true", "known_since": "2026-12-19", "consensus": "", "actual": ""},
+        {"event_date": "2027-01-01", "event_ts_ist": "2027-01-01 09:00", "event_name": "A",
+         "region": "US", "tier": "1", "stand_down_intraday": "true",
+         "is_tentative": "false", "known_since": "2026-12-19", "consensus": "", "actual": ""},
+        {"event_date": "2027-01-20", "event_ts_ist": "2027-01-20 10:00", "event_name": "Far",
+         "region": "US", "tier": "2", "stand_down_intraday": "false",
+         "is_tentative": "false", "known_since": "2026-12-19", "consensus": "", "actual": ""},
+    ]
+    p = _write(tmp_path, rows)
+    out = get_upcoming_events("2026-12-31", 2, p)
+    assert [e["event_name"] for e in out] == ["A", "B"]
+    assert out[0]["tier"] == "1" and out[0]["stand_down_intraday"] is True
+    assert get_upcoming_events("2026-12-31", 0, p) == []
+    assert get_upcoming_events("2026-12-31", 2, tmp_path / "missing.csv") == []
+    hol = get_upcoming_events("2026-12-19", 14)
+    assert any(e["event_date"] == "2026-12-25" and "Holiday" in e["event_name"] for e in hol)

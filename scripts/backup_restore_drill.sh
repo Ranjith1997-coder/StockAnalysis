@@ -4,10 +4,7 @@ set -euo pipefail
 
 ROOT="${ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 TARGET="${1:-${BACKUP_TARGET:-}}"
-if [ -z "$TARGET" ]; then
-  echo "[restore-drill] ERROR: pass a backup target or set BACKUP_TARGET" >&2
-  exit 2
-fi
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PY="${PYTHON:-}"
 if [ -z "$PY" ]; then
   if [ -x "$ROOT/.venv/bin/python" ]; then
@@ -17,8 +14,17 @@ if [ -z "$PY" ]; then
   fi
 fi
 
+write_status() {
+  "$PY" "$SCRIPT_DIR/backup_status.py" "$ROOT" --kind drill --ok "$1" --reason "${2:-}"
+}
+
+if [ -z "$TARGET" ]; then
+  write_status 0 TARGET_UNSET || true
+  echo "[restore-drill] ERROR: pass a backup target or set BACKUP_TARGET" >&2
+  exit 2
+fi
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/sa_restore_drill.XXXXXX")"
-trap 'rm -rf "$STAGE"' EXIT
+trap 'rc=$?; rm -rf "$STAGE"; if [ $rc -ne 0 ]; then write_status 0 DRILL_FAILED || true; fi' EXIT
 
 case "$TARGET" in
   *:*)
@@ -81,3 +87,4 @@ if errors:
     raise SystemExit(1)
 print(f"[restore-drill] PASS parquet={counts['parquet']} sqlite={counts['sqlite']} manifest={counts['manifest']}")
 PYCODE
+write_status 1 ""
