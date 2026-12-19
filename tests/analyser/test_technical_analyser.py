@@ -446,11 +446,12 @@ class TestVwapDeviation:
         return rows
 
     def _run(self, direction):
-        from datetime import datetime
+        from datetime import date, datetime, time
 
         rows = self._rows(direction)
         frame = pd.DataFrame(rows)
-        frame.index = pd.date_range(end=datetime.now(), periods=len(rows), freq="5min")
+        session_end = datetime.combine(date.today(), time(15, 0))
+        frame.index = pd.date_range(end=session_end, periods=len(rows), freq="5min")
         with patch("common.shared.app_ctx", _positional_ctx()):
             a = TechnicalAnalyser()
             a.reset_constants()

@@ -14,6 +14,7 @@ class Quote:
     ltp: float
     bid: float
     ask: float
+    oi: float = 0.0
 
     def fill(self, action: str) -> tuple[float | None, bool]:
         touch = self.ask if action == "BUY" else self.bid
@@ -70,6 +71,7 @@ class DayBook:
                     ltp=_number(row.ltp) or 0.0,
                     bid=_number(row.bid) or 0.0,
                     ask=_number(row.ask) or 0.0,
+                    oi=_number(getattr(row, "oi", None)) or 0.0,
                 )
             straddle = _number(snap.ctx.get("atm_straddle"))
             if straddle is None or straddle <= 0:

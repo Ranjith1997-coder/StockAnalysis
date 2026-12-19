@@ -53,3 +53,51 @@ def test_backup_script_copies_items(tmp_path):
     assert (target / "data" / "archive" / "x" / "a.txt").read_text() == "hello"
     assert (target / "data" / "paper_ledger.db").read_bytes() == b"sqlite"
     assert (target / "configs" / "charges.yaml").exists()
+
+
+def test_backup_script_fails_loud_without_target(tmp_path):
+    root = tmp_path / "root"
+    (root / "configs").mkdir(parents=True)
+    (root / "configs" / "charges.yaml").write_text("x")
+    script = Path(__file__).resolve().parents[2] / "scripts" / "backup_push.sh"
+    out = subprocess.run(
+        ["bash", str(script)],
+        env={"ROOT": str(root), "PATH": "/usr/bin:/bin"},
+        capture_output=True, text=True,
+    )
+    assert out.returncode != 0
+    assert "BACKUP_TARGET" in out.stderr
+
+
+def test_backup_restore_drill_passes_and_detects_corruption(tmp_path):
+    import sys
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    root = tmp_path / "root"
+    (root / "data" / "archive" / "x").mkdir(parents=True)
+    (root / "data" / "archive" / "x" / "a.txt").write_text("hello")
+    (root / "configs").mkdir()
+    (root / "configs" / "charges.yaml").write_text("x")
+    target = tmp_path / "target"
+    script = Path(__file__).resolve().parents[2] / "scripts" / "backup_push.sh"
+    drill = Path(__file__).resolve().parents[2] / "scripts" / "backup_restore_drill.sh"
+    env = {"ROOT": str(root), "BACKUP_TARGET": str(target), "PATH": "/usr/bin:/bin"}
+    subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=True)
+    pq.write_table(pa.table({"x": [1, 2]}), target / "data" / "sample.parquet")
+    out = subprocess.run(
+        ["bash", str(drill), str(target)],
+        env={"ROOT": str(root), "PYTHON": sys.executable, "PATH": "/usr/bin:/bin"},
+        capture_output=True, text=True,
+    )
+    assert out.returncode == 0, out.stderr + out.stdout
+    assert "PASS" in out.stdout
+
+    (target / "data" / "bad.parquet").write_bytes(b"not a parquet file")
+    bad = subprocess.run(
+        ["bash", str(drill), str(target)],
+        env={"ROOT": str(root), "PYTHON": sys.executable, "PATH": "/usr/bin:/bin"},
+        capture_output=True, text=True,
+    )
+    assert bad.returncode != 0
+    assert "FAIL" in bad.stdout

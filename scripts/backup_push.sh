@@ -7,8 +7,8 @@ ROOT="${ROOT:-/home/hacker/StockAnalysis}"
 TARGET="${BACKUP_TARGET:-}"
 
 if [ -z "$TARGET" ]; then
-  echo "[backup] BACKUP_TARGET not set — skipping" >&2
-  exit 0
+  echo "[backup] ERROR: BACKUP_TARGET not set — refusing to report a successful backup" >&2
+  exit 2
 fi
 
 ITEMS=()
@@ -19,8 +19,8 @@ shopt -s nullglob
 for db in "$ROOT"/data/*.db; do ITEMS+=("$db"); done
 
 if [ ${#ITEMS[@]} -eq 0 ]; then
-  echo "[backup] nothing to back up under $ROOT" >&2
-  exit 0
+  echo "[backup] ERROR: nothing to back up under $ROOT" >&2
+  exit 2
 fi
 
 case "$TARGET" in
@@ -40,4 +40,18 @@ for item in "${ITEMS[@]}"; do
     rsync -a --checksum "$item" "$(dirname "$dest")/"
   fi
 done
+MANIFEST="$(mktemp)"
+{
+  echo "timestamp=$(date -Is)"
+  echo "root=$ROOT"
+  echo "items=${#ITEMS[@]}"
+  for item in "${ITEMS[@]}"; do echo "item=${item#"$ROOT"/}"; done
+} > "$MANIFEST"
+if [ "$REMOTE" = "1" ]; then
+  rsync -a --mkpath "$MANIFEST" "$TARGET/.backup_manifest.txt"
+else
+  mkdir -p "$TARGET"
+  cp "$MANIFEST" "$TARGET/.backup_manifest.txt"
+fi
+rm -f "$MANIFEST"
 echo "[backup] $STAMP copied ${#ITEMS[@]} item(s) to $TARGET"

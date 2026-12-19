@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from lib.atomic_write import atomic_write_parquet
 from tools.eod_warehouse.store import load_dataset
 from tools.research.sh2_structure import (
     HORIZON,
@@ -93,10 +94,7 @@ def run(options: pd.DataFrame, indices: pd.DataFrame, out_path: Path,
             if c not in ledger.columns:
                 ledger[c] = np.nan
         ledger = ledger[LEDGER_COLUMNS].sort_values("entry_date").reset_index(drop=True)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_path.with_suffix(".parquet.tmp")
-    ledger.to_parquet(tmp, index=False)
-    tmp.replace(out_path)
+    atomic_write_parquet(ledger, out_path)
     summary = {
         "rows": int(len(ledger)),
         "new_entries": len(new_rows),
