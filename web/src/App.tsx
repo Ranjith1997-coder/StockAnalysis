@@ -65,6 +65,35 @@ function dqTone(dq: string): string {
   return 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
 }
 
+function phaseLabel(phase: unknown): string {
+  const p = String(phase || '').toLowerCase()
+  if (p === 'post_close') return 'POST-CLOSE'
+  if (p === 'pre_open') return 'PRE-OPEN'
+  if (p === 'open') return 'OPEN'
+  return p ? p.toUpperCase().replace(/_/g, '-') : '—'
+}
+
+function fmtSpot(v: unknown): string {
+  if (v === null || v === undefined || v === '') return '—'
+  const n = Number(v)
+  return Number.isFinite(n) ? n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'
+}
+
+function shortExpiry(v: unknown): string {
+  const s = String(v || '')
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!m) return s || '—'
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  return `${m[3]} ${months[Number(m[2]) - 1] ?? m[2]}`
+}
+
+function dqDot(dq: string): string {
+  if (dq === 'OK') return 'bg-emerald-400'
+  if (dq === 'DEGRADED') return 'bg-amber-400'
+  if (dq === 'STALE') return 'bg-rose-400'
+  return 'bg-slate-500'
+}
+
 function toNumOrNull(v: unknown): number | null {
   if (v === null || v === undefined || v === '') return null
   const n = Number(v)
@@ -208,8 +237,8 @@ function useSnapshot(enabled: boolean) {
   return { snapshot, connected, error }
 }
 
-function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
-  session: Session; snapshot: Json | null; tab: Tab; setTab: (t: Tab) => void
+function TopBar({ session, snapshot, connected, tab, setTab, onLogout, onAuthFail }: {
+  session: Session; snapshot: Json | null; connected: boolean; tab: Tab; setTab: (t: Tab) => void
   onLogout: () => void; onAuthFail: () => void
 }) {
   const overview = snapshot?.overview
@@ -251,121 +280,132 @@ function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
     }
   }
 
-  const dataTone = gh?.data_health === 'CLEAN'
-    ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
-    : gh?.data_health === 'DEGRADED'
-      ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
-      : 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
   const ev = gh?.event_today
   const evLabel = ev?.stand_down ? 'STAND-DOWN'
     : ev?.tier && ev.tier !== 'NONE'
       ? (ev.has_tentative ? 'TENTATIVE' : `TIER-${ev.tier}`)
       : 'NONE'
-  const evTone = ev?.stand_down
-    ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
-    : ev?.tier && ev.tier !== 'NONE'
-      ? 'bg-amber-500/15 text-amber-300 ring-amber-500/30'
-      : 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
   const opsOk = Boolean(gh?.auth_ok && gh?.backup_ok)
   const opsLabel = opsOk ? 'OK' : (!gh?.auth_ok ? 'AUTH' : 'BACKUP')
+  const dataDot = gh?.data_health === 'CLEAN' ? 'bg-emerald-400' : gh?.data_health === 'DEGRADED' ? 'bg-rose-400' : 'bg-slate-500'
+  const evDot = ev?.stand_down ? 'bg-rose-400' : ev?.tier && ev.tier !== 'NONE' ? 'bg-amber-400' : 'bg-slate-500'
+  const opsDot = opsOk ? 'bg-emerald-400' : 'bg-rose-400'
   const evTitleToday = (ev?.events ?? []).map((e: any) => `${e.event_name} (${e.event_ts_ist})`).join('; ')
   const nextEv = ev?.next_event
   const evFullTitle = [evTitleToday, nextEv ? `Next: ${nextEv.event_name} ${nextEv.event_date}${nextEv.is_tentative ? ' (tentative)' : ''}` : null]
     .filter(Boolean).join(' · ') || 'No scheduled event'
 
   return (
-    <header className="sticky top-0 z-20 border-b border-slate-800 bg-slate-950/95 backdrop-blur">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-4 py-2">
-        <span className="text-sm font-semibold tracking-tight text-slate-50">StockAnalysis</span>
-        {overview && (
-          <Pill className={overview.session?.phase === 'open'
-            ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
-            : 'bg-slate-500/15 text-slate-300 ring-slate-500/30'}>
-            {overview.session?.phase ?? '—'} · {fmtIst(overview.as_of).slice(-8)}
-          </Pill>
-        )}
-        {overview && (
-          <div className="flex items-center gap-1">
-            <Pill className={gate === 'OPEN'
-              ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
-              : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}>
-              entries: {gate}
-            </Pill>
-            <button onClick={() => void toggleGate()}
-              className="rounded border border-slate-700 px-2 py-0.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800">
-              {gate === 'PAUSED' ? 'Resume' : 'Pause'}
-            </button>
-          </div>
-        )}
-        {overview?.alert_summary && (
-          <button onClick={() => setTab('alerts')}
-            className="relative rounded border border-slate-700 px-2 py-0.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800">
-            Alerts
-            {Number(overview.alert_summary.unread || 0) > 0 && (
-              <span className="ml-1 rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
-                {Number(overview.alert_summary.unread)}
+    <header className="sticky top-0 z-30 select-none border-b border-slate-800/90 bg-[#0b111b] text-slate-200">
+      <div className="flex h-10 items-center justify-between gap-3 border-b border-slate-800/60 px-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="text-sm font-semibold tracking-tight text-white">StockAnalysis</span>
+          {overview && (
+            <span className="whitespace-nowrap font-mono text-[11px] uppercase tracking-wider text-slate-400 tabular-nums">
+              {phaseLabel(overview.session?.phase)} <span className="text-slate-600">·</span> {fmtIst(overview.as_of).slice(-8)}
+            </span>
+          )}
+          {overview && (
+            <div className={`inline-flex items-center overflow-hidden rounded-md border text-xs ${gate === 'OPEN' ? 'border-emerald-500/30 bg-emerald-950/30' : 'border-rose-500/30 bg-rose-950/30'}`}>
+              <span className={`flex items-center gap-1.5 px-2 py-0.5 font-medium ${gate === 'OPEN' ? 'text-emerald-300' : 'text-rose-300'}`}>
+                <span className={`h-1.5 w-1.5 rounded-full ${gate === 'OPEN' ? 'bg-emerald-400' : 'bg-rose-400'}`} />
+                {gate === 'OPEN' ? 'Entries OPEN' : 'Entries PAUSED'}
               </span>
-            )}
-            {(overview.alert_summary.highest_unread_priority === 'CRITICAL' ||
-              Number(overview.alert_summary.escalation_failed || 0) > 0) && (
-              <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-rose-500" />
-            )}
-          </button>
-        )}
-        {gh && (
-          <div className="flex items-center gap-1 rounded-md border border-slate-800/80 bg-slate-900/50 p-0.5">
-            <button onClick={() => navigateTo(setTab, 'ops')}
-              title={`Data health ${gh.data_health}${gh.max_gap_sec !== null && gh.max_gap_sec !== undefined ? ` · max gap ${fmtNum(gh.max_gap_sec, 0)}s` : ''}`}
-              className={`rounded px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${dataTone}`}>
-              Data: {gh.data_health}{gh.data_health === 'DEGRADED' && gh.max_gap_sec !== null && gh.max_gap_sec !== undefined ? ` ${fmtNum(gh.max_gap_sec, 0)}s` : ''}
+              <button onClick={() => void toggleGate()}
+                className="border-l border-slate-700/60 bg-slate-800/90 px-2 py-0.5 text-slate-100 transition-colors hover:bg-slate-700">
+                {gate === 'PAUSED' ? 'Resume' : 'Pause'}
+              </button>
+            </div>
+          )}
+          {gh && (
+            <div className="hidden items-center divide-x divide-slate-800 rounded-md border border-slate-800/80 bg-slate-900/60 text-xs lg:inline-flex">
+              <button onClick={() => navigateTo(setTab, 'ops')}
+                title={`Data health ${gh.data_health}${gh.max_gap_sec !== null && gh.max_gap_sec !== undefined ? ` · max gap ${fmtNum(gh.max_gap_sec, 0)}s` : ''}`}
+                className="flex items-center gap-1.5 px-2.5 py-1 transition-colors hover:bg-slate-800/70">
+                <span className={`h-1.5 w-1.5 rounded-full ${dataDot}`} />
+                <span className="text-slate-400">Data</span>
+                <span className={`font-medium ${gh.data_health === 'DEGRADED' ? 'text-rose-300' : 'text-slate-200'}`}>{gh.data_health}</span>
+              </button>
+              <button onClick={() => void openEvents()} title={evFullTitle}
+                className="flex items-center gap-1.5 px-2.5 py-1 transition-colors hover:bg-slate-800/70">
+                <span className={`h-1.5 w-1.5 rounded-full ${evDot}`} />
+                <span className="text-slate-400">Event</span>
+                <span className={`font-medium ${ev?.stand_down ? 'text-rose-300' : ev?.tier && ev.tier !== 'NONE' ? 'text-amber-300' : 'text-slate-200'}`}>
+                  {evLabel}{nextEv ? ` · ${String(nextEv.event_date).slice(5)}` : ''}
+                </span>
+                <span className="text-[10px] text-slate-500">▾</span>
+              </button>
+              <button onClick={() => navigateTo(setTab, 'ops')}
+                title={opsOk ? 'Auth and backup OK' : `auth_ok=${gh.auth_ok} backup_ok=${gh.backup_ok}${gh.backup_reason ? ` (${gh.backup_reason})` : ''}`}
+                className="flex items-center gap-1.5 px-2.5 py-1 transition-colors hover:bg-slate-800/70">
+                <span className={`h-1.5 w-1.5 rounded-full ${opsDot}`} />
+                <span className="text-slate-400">Ops</span>
+                <span className={`font-medium ${opsOk ? 'text-slate-200' : 'text-rose-300'}`}>{opsLabel}</span>
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-2 text-xs">
+          {overview?.alert_summary && (
+            <button onClick={() => setTab('alerts')}
+              className="relative flex items-center gap-1.5 rounded px-2 py-1 text-slate-300 transition-colors hover:bg-slate-800">
+              <span>Alerts</span>
+              {Number(overview.alert_summary.unread || 0) > 0 && (
+                <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
+                  {Number(overview.alert_summary.unread)}
+                </span>
+              )}
+              {(overview.alert_summary.highest_unread_priority === 'CRITICAL' ||
+                Number(overview.alert_summary.escalation_failed || 0) > 0) && (
+                <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-rose-500" />
+              )}
             </button>
-            <button onClick={() => void openEvents()} title={evFullTitle}
-              className={`rounded px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${evTone}`}>
-              Event: {evLabel}{nextEv ? ` · next ${String(nextEv.event_date).slice(5)}` : ''}
-            </button>
-            <button onClick={() => navigateTo(setTab, 'ops')}
-              title={opsOk ? 'Auth and backup OK' : `auth_ok=${gh.auth_ok} backup_ok=${gh.backup_ok}${gh.backup_reason ? ` (${gh.backup_reason})` : ''}`}
-              className={`rounded px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${opsOk ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}`}>
-              Ops: {opsLabel}
-            </button>
-          </div>
-        )}
-        <div className="ml-auto flex items-center gap-2">
-          <span className="hidden text-[11px] text-slate-500 sm:inline" title="service commit">
-            {overview?.session?.deployed_sha ?? ''}
-          </span>
-          <span className="text-xs text-slate-400">{session.subject}</span>
+          )}
+          <span className="hidden h-3.5 w-px bg-slate-800 sm:inline-block" />
+          <span className="hidden font-mono text-[11px] text-slate-500 tabular-nums sm:inline">{overview?.session?.deployed_sha ?? ''}</span>
+          <span className="text-slate-400">{session.subject}</span>
           <button onClick={onLogout}
-            className="rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-800">
+            className="rounded border border-slate-700/80 px-2.5 py-1 text-slate-300 transition-colors hover:bg-slate-800">
             Sign out
           </button>
         </div>
       </div>
-      <div className="flex items-center gap-3 border-t border-slate-800/50 px-4 py-1">
-        <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex h-8 items-center justify-between gap-4 border-b border-slate-800/60 bg-[#070b12] px-4 text-xs">
+        <div className="flex min-w-0 items-center divide-x divide-slate-800/80 overflow-x-auto font-mono tabular-nums [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {indices.map((idx) => (
-            <div key={idx.symbol} className="flex items-center gap-1.5 rounded border border-slate-800 bg-slate-900/40 px-2 py-0.5 text-[11px] text-slate-300">
-              <span className="font-medium text-slate-100">{idx.symbol}</span>
-              <span className="font-mono">{fmtNum(idx.spot, 2)}</span>
-              <span className={(idx.change_pct ?? 0) >= 0 ? 'font-mono text-emerald-400' : 'font-mono text-rose-400'}>
+            <button key={String(idx.symbol)} onClick={() => navigateTo(setTab, 'market')}
+              className="flex items-center gap-2 whitespace-nowrap px-3 transition-colors first:pl-0 hover:text-white">
+              <span className="font-sans text-[11px] font-semibold tracking-wide text-slate-300">{String(idx.symbol)}</span>
+              <span className="font-medium text-slate-100">{fmtSpot(idx.spot)}</span>
+              <span className={(idx.change_pct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                 {idx.change_pct !== null && idx.change_pct !== undefined ? `${idx.change_pct >= 0 ? '+' : ''}${fmtNum(idx.change_pct, 2)}%` : ''}
               </span>
-              <span className="hidden text-slate-500 lg:inline">exp {idx.expiry || '—'}</span>
-              <Pill className={dqTone(idx.dq)}>{idx.dq}</Pill>
-            </div>
-          ))}
-        </div>
-        <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
-          {TABS.map((t) => (
-            <button key={t.id} onClick={() => navigateTo(setTab, t.id)}
-              className={`shrink-0 rounded-t px-2.5 py-1 text-[13px] ${tab === t.id
-                ? 'bg-slate-900 text-sky-300 ring-1 ring-inset ring-slate-700'
-                : 'text-slate-400 hover:bg-slate-900/60 hover:text-slate-200'}`}>
-              {t.label}
+              <span className="text-[11px] text-slate-500">{shortExpiry(idx.expiry)}</span>
+              <span className={`h-1.5 w-1.5 rounded-full ${dqDot(String(idx.dq))}`} title={`Data quality: ${String(idx.dq)}`} />
             </button>
           ))}
-        </nav>
+        </div>
+        <div className="hidden shrink-0 items-center gap-2 font-mono text-[11px] text-slate-500 tabular-nums md:flex">
+          <span className={`inline-flex items-center gap-1 ${connected ? 'text-emerald-400/90' : 'text-amber-300'}`}>
+            <span className={`h-1.5 w-1.5 rounded-full ${connected ? 'bg-emerald-400' : 'bg-amber-300'}`} /> {connected ? 'SSE' : 'RECONNECTING'}
+          </span>
+          <span>·</span>
+          <span>as of {overview?.as_of ? fmtIst(overview.as_of) : '—'}</span>
+        </div>
       </div>
+      <nav className="flex h-9 items-center gap-0.5 overflow-x-auto px-4 text-xs font-medium [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {TABS.map((t) => (
+          <Fragment key={t.id}>
+            {t.id === 'ops' && <span className="mx-2 h-4 w-px shrink-0 bg-slate-800" />}
+            <button onClick={() => navigateTo(setTab, t.id)}
+              className={`inline-flex h-full shrink-0 items-center whitespace-nowrap border-b-2 px-2.5 transition-colors ${tab === t.id
+                ? 'border-sky-400 text-sky-300'
+                : 'border-transparent text-slate-400 hover:border-slate-700 hover:text-slate-100'}`}>
+              {t.label}
+            </button>
+          </Fragment>
+        ))}
+      </nav>
       {eventsOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setEventsOpen(false)}>
           <div className="max-h-[80vh] w-full max-w-3xl overflow-auto rounded-lg border border-slate-700 bg-slate-900 p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
@@ -554,7 +594,7 @@ function OverviewPage({ snapshot, onOpenMarket }: {
                     </span>
                   )}
                 </div>
-                <div className="mt-1"><Sparkline points={series.length > 1 ? series : []} /></div>
+                {series.length > 1 && <div className="mt-1"><Sparkline points={series} /></div>}
                 <div className="mt-1 text-[11px] text-slate-500">
                   exp {String(idx.expiry || '—')} · DTE {idx.dte_business ?? '—'} · IV {fmtNum(idx.atm_iv, 1)} · agg {fmtAge(idx.agg_age_s)}
                 </div>
@@ -4197,9 +4237,6 @@ export default function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [toast, dismissToast])
-  const liveTone = useMemo(() => connected
-    ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
-    : 'bg-amber-500/15 text-amber-300 ring-amber-500/30', [connected])
   const toastParsed = useMemo(() => (toast ? parseAlertContent(toast) : null), [toast])
   const toastPriority = toastParsed?.priority || String(toast?.priority || '')
   const toastTopFactor = toastParsed?.isAnalysis
@@ -4213,13 +4250,9 @@ export default function App() {
 
   return (
     <div className="min-h-screen">
-      <TopBar session={session} snapshot={snapshot} tab={tab} setTab={setTab}
+      <TopBar session={session} snapshot={snapshot} connected={connected} tab={tab} setTab={setTab}
         onLogout={() => void onLogout()} onAuthFail={onAuthFail} />
       <main className="mx-auto max-w-7xl space-y-4 p-4">
-        <div className="flex items-center justify-between text-xs text-slate-500">
-          <span>as of {snapshot?.overview?.as_of ? fmtIst(snapshot.overview.as_of) : '—'}</span>
-          <Pill className={liveTone}>{connected ? 'live' : 'reconnecting'}</Pill>
-        </div>
         <ErrorBanner error={error} />
         {tab === 'overview' && <OverviewPage snapshot={snapshot} onOpenMarket={(sym) => { setMarketSymbol(sym); setTab('market') }} />}
         {tab === 'positions' && <PositionsPage snapshot={snapshot} session={session} onAuthFail={onAuthFail} />}
