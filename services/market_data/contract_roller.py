@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 import common.constants as constant
 from common.token_registry import TokenInfo, TokenType, derive_strike_gap
 from lib.logging_util import get_logger
+from lib.market.session import cas_session_enabled, get_schedule
 from services.market_data.instruments import InstrumentMaster, expiry_date
 
 logger = get_logger("market-data.roller")
@@ -99,16 +100,24 @@ class ContractRoller(threading.Thread):
         except Exception:
             return now.weekday() < 5
 
+    def _roll_windows(self, now: datetime) -> tuple[dtime, dtime]:
+        if cas_session_enabled():
+            sched = get_schedule(now, trading_day=True)
+            if sched.regime == "CAS_2026_12_07" and sched.fno_close and sched.fno_close > CLOSE:
+                return sched.fno_close, dtime(15, 46)
+        return CLOSE, PRE_ROLL_AFTER
+
     def _target_expiry(self, symbol: str, now: datetime):
         today = now.date()
         clock = now.time()
+        _, pre_roll_after = self._roll_windows(now)
         # Never download/parse the ~130k-row instrument dump during the session:
         # it holds the GIL for 10-16 s and starved the tick processor, causing
         # options_agg staleness (2026-12-17 10:31 and 10:47 rejections).
-        may_refresh = clock < OPEN or clock >= PRE_ROLL_AFTER
+        may_refresh = clock < OPEN or clock >= pre_roll_after
         if may_refresh:
             self.master.refresh()
-        if clock >= PRE_ROLL_AFTER:
+        if clock >= pre_roll_after:
             nxt = [d for d in self.master.option_expiries(symbol, today, refresh=False) if d > today]
             return nxt[0] if nxt else None
         days = self.master.option_expiries(symbol, today, refresh=False)
@@ -116,13 +125,14 @@ class ContractRoller(threading.Thread):
 
     def _swap_allowed(self, current: str, target, now: datetime) -> bool:
         clock = now.time()
+        repair_close, pre_roll_after = self._roll_windows(now)
         if PREOPEN_START <= clock < OPEN:
             return True
-        if OPEN <= clock <= CLOSE:
+        if OPEN <= clock <= repair_close:
             # Only repair a chain that is already expired.
             cur = expiry_date(current)
             return cur is None or cur < now.date()
-        if clock >= PRE_ROLL_AFTER:
+        if clock >= pre_roll_after:
             return True
         return False
 

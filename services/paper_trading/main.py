@@ -15,13 +15,20 @@ import signal
 import sys
 import threading
 import time
-from datetime import date, datetime, time as dtime
+from datetime import date, datetime, time as dtime, timedelta
+from pathlib import Path
 
 import common.constants as constant
 from common.market_calendar import is_trading_day
 from lib.logging_util import get_logger
 logger = get_logger("paper-trading")
 from lib.notification.Notification import TELEGRAM_NOTIFICATIONS
+from lib.market.session import (
+    CAS_WINDOW_PHASES,
+    SessionPhase,
+    get_schedule,
+    is_active_phase,
+)
 from services.common.redis_proxy import RedisProxy
 from services.common.version import BUILD_LABEL, GIT_COMMIT, GIT_DIRTY
 from services.paper_trading import engine, ledger
@@ -133,8 +140,53 @@ def signal_handler(signum, frame):
     _running = False
 
 
-def is_market_hours(now: datetime) -> bool:
-    return MARKET_OPEN <= now.time() <= MARKET_CLOSE
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def is_market_hours(now: datetime, expiry: str | None = None) -> bool:
+    sched = get_schedule(now, expiry=expiry, trading_day=True)
+    return bool(sched.is_trading_day and is_active_phase(sched.phase))
+
+
+def _cas_mtm_enabled() -> bool:
+    return bool(_env_flag("CAS_SESSION_ENABLED", False) and _env_flag("CAS_MTM_EXTENDED", False))
+
+
+_SETTLEMENT_BACKOFF_S = (30, 60, 120, 300)
+
+
+def _settlement_state_path() -> Path:
+    return Path(os.environ.get("PAPER_SETTLEMENT_STATE_PATH", "data/paper/settlement_state.json"))
+
+
+def _load_settlement_state() -> dict:
+    path = _settlement_state_path()
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError) as exc:
+        logger.debug("[settlement] state file unreadable: %s", exc)
+        return {}
+
+
+def _save_settlement_state(state: dict) -> None:
+    path = _settlement_state_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, indent=1, sort_keys=True)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except OSError as exc:
+        logger.debug("[settlement] state persist failed: %s", exc)
 
 
 # ── Account / position persistence ──────────────────────────────────────────
@@ -907,12 +959,57 @@ def apply_mtm_result(redis, result: PaperPosition) -> bool:
 
 
 def settle_expired_positions(redis, now: datetime) -> None:
-    """Outside market hours MTM doesn't run; still settle anything past expiry."""
+    """Non-blocking validated expiry settlement with retry backoff + state audit."""
+    state = _load_settlement_state()
+    changed = False
     for position in load_open_positions(redis):
-        if engine.is_past_expiry(position, now):
-            result = engine.evaluate_position(position, redis, now=now)
-            if result is not None and result.status == "CLOSED":
-                apply_mtm_result(redis, result)
+        if not engine.is_past_expiry(position, now):
+            continue
+        key = f"{now.date().isoformat()}:{position.symbol}:{position.expiry}"
+        rec = dict(state.get(key) or {})
+        if rec.get("settled"):
+            continue
+        attempts = int(rec.get("attempts", 0) or 0)
+        next_epoch = float(rec.get("next_retry_epoch", 0) or 0)
+        if now.timestamp() < next_epoch:
+            continue
+        result = engine.evaluate_position(position, redis, now=now)
+        attempts += 1
+        if result is not None and result.status == "CLOSED":
+            if apply_mtm_result(redis, result):
+                is_fb = result.settlement_source == "LAST_TICK"
+                rec.update({
+                    "date": now.date().isoformat(), "symbol": position.symbol,
+                    "expiry": position.expiry, "attempts": attempts,
+                    "settled": True, "settled_at_ist": now.isoformat(),
+                    "settlement_source": result.settlement_source,
+                    "settlement_asof_ist": now.isoformat(),
+                    "settlement_value": result.settlement_value,
+                    "is_fallback": is_fb,
+                    "alerted": bool(rec.get("alerted", False)),
+                })
+                if is_fb and not rec["alerted"]:
+                    logger.warning("[settlement] LAST_TICK fallback used for %s %s expiry %s value=%s",
+                                   position.symbol, position.position_id, position.expiry,
+                                   result.settlement_value)
+                    rec["alerted"] = True
+                state[key] = rec
+                changed = True
+        else:
+            delay = _SETTLEMENT_BACKOFF_S[min(attempts - 1, len(_SETTLEMENT_BACKOFF_S) - 1)]
+            rec.update({
+                "date": now.date().isoformat(), "symbol": position.symbol,
+                "expiry": position.expiry, "attempts": attempts, "settled": False,
+                "last_attempt_at_ist": now.isoformat(),
+                "next_retry_epoch": now.timestamp() + delay,
+                "next_retry_at_ist": (now + timedelta(seconds=delay)).isoformat(),
+            })
+            state[key] = rec
+            changed = True
+            logger.debug("[settlement] %s %s not ready — attempt %d, retry in %ds",
+                         position.symbol, position.expiry, attempts, delay)
+    if changed:
+        _save_settlement_state(state)
 
 
 def close_invalid_structures(redis, now: datetime) -> int:
@@ -923,6 +1020,9 @@ def close_invalid_structures(redis, now: datetime) -> int:
     removes anything that slipped in before they existed.
     """
     closed = 0
+    sched = get_schedule(now, trading_day=True)
+    if sched.phase in CAS_WINDOW_PHASES:
+        return 0
     for position in load_open_positions(redis):
         max_loss = engine.compute_max_loss(position)
         if max_loss is None or max_loss > 0:
@@ -962,7 +1062,22 @@ def square_off_stale_intraday(redis, now: datetime) -> int:
 
 def mtm_once(redis, now: datetime, spot_tracker) -> int:
     """Evaluate every open position once. Returns the number evaluated (T5 seam)."""
-    if not is_market_hours(now):
+    sched = get_schedule(now, trading_day=True)
+    phase = sched.phase
+    cas_window = phase in CAS_WINDOW_PHASES
+    base_open = phase is SessionPhase.OPEN
+    if cas_window:
+        try:
+            settle_expired_positions(redis, now)
+        except Exception as e:
+            logger.error("[paper-trading] expiry settlement error: %s", e, exc_info=True)
+        try:
+            square_off_stale_intraday(redis, now)
+        except Exception as e:
+            logger.error("[paper-trading] stale square-off error: %s", e, exc_info=True)
+        if not _cas_mtm_enabled():
+            return 0
+    elif not base_open:
         try:
             settle_expired_positions(redis, now)
         except Exception as e:
@@ -977,16 +1092,21 @@ def mtm_once(redis, now: datetime, spot_tracker) -> int:
             logger.error("[paper-trading] stale square-off error: %s", e, exc_info=True)
         return 0
 
-    try:
-        close_invalid_structures(redis, now)
-    except Exception as e:
-        logger.error("[paper-trading] invalid-structure sweep error: %s", e, exc_info=True)
+    if not cas_window:
+        try:
+            close_invalid_structures(redis, now)
+        except Exception as e:
+            logger.error("[paper-trading] invalid-structure sweep error: %s", e, exc_info=True)
 
     move_pct: dict[str, float] = {}
     total_unrealized = 0.0
     evaluated = 0
+    positions = load_open_positions(redis)
+    today_iso = now.date().isoformat()
+    if cas_window:
+        positions = [p for p in positions if str(p.expiry)[:10] > today_iso]
 
-    for position in load_open_positions(redis):
+    for position in positions:
         if position.symbol not in move_pct:
             spot = engine.read_spot(redis, position.symbol)
             if spot is not None:

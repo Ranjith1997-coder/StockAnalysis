@@ -244,7 +244,7 @@ def test_blocked_entries_are_attributed(paper, monkeypatch):
 
     monkeypatch.setattr(pt_main, "is_trading_day", lambda _d: True)
     monkeypatch.setattr(pt_main, "ENTRY_WINDOW_START", __import__("datetime").time(0, 0))
-    monkeypatch.setattr(pt_main, "ENTRY_WINDOW_END", __import__("datetime").time(23, 59))
+    monkeypatch.setattr(pt_main, "ENTRY_WINDOW_END", __import__("datetime").time.max)
     signal = EntrySignal(strategy="IRON_CONDOR", symbol="NIFTY",
                          put_wall_strike=25_350.0, call_wall_strike=25_650.0)
 
@@ -262,7 +262,7 @@ def test_duplicate_position_is_attributed(paper, monkeypatch):
 
     monkeypatch.setattr(pt_main, "is_trading_day", lambda _d: True)
     monkeypatch.setattr(pt_main, "ENTRY_WINDOW_START", dtime(0, 0))
-    monkeypatch.setattr(pt_main, "ENTRY_WINDOW_END", dtime(23, 59))
+    monkeypatch.setattr(pt_main, "ENTRY_WINDOW_END", dtime.max)
     position = _position()
     pt_main.persist_new_position(paper, position)
     # Give the gate a fresh aggregate; only the duplicate filter should fire

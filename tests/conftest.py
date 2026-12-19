@@ -186,3 +186,10 @@ def make_update(chat_id: int = 12345):
     context.args = []
 
     return update, context
+
+
+@pytest.fixture(autouse=True)
+def _isolate_paper_settlement_state(tmp_path_factory, monkeypatch):
+    """Keep settlement_state.json out of the repo tree during tests."""
+    state = tmp_path_factory.mktemp("settlement_state") / "settlement_state.json"
+    monkeypatch.setenv("PAPER_SETTLEMENT_STATE_PATH", str(state))

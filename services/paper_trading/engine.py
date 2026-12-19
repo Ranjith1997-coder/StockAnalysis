@@ -17,6 +17,7 @@ from datetime import date, datetime, time as dtime
 from typing import Optional
 
 from lib.logging_util import get_logger
+from lib.market.session import CAS_WINDOW_PHASES, get_schedule
 logger = get_logger("paper-trading")
 from services.paper_trading.models import (
     DEFAULT_STAMP_DUTY_PCT,
@@ -358,7 +359,13 @@ def determine_exit_reason(position: PaperPosition, unrealized_pnl: float, curren
 
 def is_past_expiry(position: PaperPosition, now: datetime) -> bool:
     dte = compute_dte(position.expiry, now.date())
-    return dte < 0 or (dte == 0 and now.time() >= EXPIRY_SETTLEMENT_TIME)
+    if dte < 0:
+        return True
+    if dte == 0:
+        sched = get_schedule(now, expiry=position.expiry, trading_day=True)
+        close = sched.contract_close or EXPIRY_SETTLEMENT_TIME
+        return now.time() >= close
+    return False
 
 
 def intrinsic_value(strike: float, option_type: str, spot: float) -> float:
@@ -396,7 +403,21 @@ def settlement_close(symbol: str, expiry: str, now: datetime,
     if _os.environ.get("PAPER_SETTLEMENT_MODE", "official").strip().lower() == "last_tick":
         return last_spot, "LAST_TICK"
     try:
-        value = get_close_provider().get(symbol, expiry)
+        from lib.market.closes import settlement_cutoff
+        cutoff = settlement_cutoff(now, expiry)
+        if cutoff is not None and now.time() < cutoff:
+            logger.debug("[engine] %s %s settlement close gated until %s (now %s)",
+                         symbol, expiry, cutoff, now.time())
+            return None, ""
+    except Exception as exc:
+        logger.debug("[engine] settlement cutoff check failed: %s", exc)
+    try:
+        provider = get_close_provider()
+        try:
+            value = provider.get(symbol, expiry, now=now)
+        except TypeError as exc:
+            logger.debug("[engine] provider without now arg for %s: %s", symbol, exc)
+            value = provider.get(symbol, expiry)
     except Exception as exc:
         logger.debug("[engine] closing provider error for %s: %s", symbol, exc)
         value = None
@@ -577,8 +598,17 @@ def evaluate_position(position: PaperPosition, redis, now: Optional[datetime] = 
 
     policy = mark_policy()
     marked = update_leg_premiums(position, options_live, now=now.timestamp(), policy=policy)
+    sched = get_schedule(now, expiry=position.expiry, trading_day=True)
+    in_cas = sched.phase in CAS_WINDOW_PHASES
     if policy == "mid" and not marked:
+        if in_cas:
+            logger.warning("[engine] %s %s STALE_CAS_FEED — skipping MTM (no fresh mark)",
+                           position.symbol, position.position_id)
         return None
+    if in_cas and any(getattr(leg, "current_source", "") == "stale" for leg in position.legs):
+        logger.warning("[engine] %s %s STALE_CAS_FEED — skipping stop/target evaluation",
+                       position.symbol, position.position_id)
+        return position
     current_debit = compute_current_debit(position)
     unrealized_pnl = compute_unrealized_pnl(position, current_debit)
     stop_unrealized = None
