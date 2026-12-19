@@ -742,9 +742,7 @@ def get_overview(redis, settings: Settings, now: datetime | None = None) -> dict
     except Exception as exc:
         logger.debug("[ui-read] entry gate read failed: %s", exc)
         entry_gate = "UNKNOWN"
-    deployed_sha = next((s.get("commit") for s in services if s.get("commit")), None)
-    if not deployed_sha:
-        deployed_sha = settings.commit
+    deployed_sha = settings.commit or next((s.get("commit") for s in services if s.get("commit")), None)
     ops = get_ops_state(settings, now)
     try:
         alert_db = alerts_db_path(settings.data_dir)

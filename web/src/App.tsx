@@ -1530,7 +1530,7 @@ function DecisionsPage({ onAuthFail }: { onAuthFail: () => void }) {
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="text-left text-xs uppercase text-slate-500">
-              <tr><th className="py-1"></th><th>Time</th><th>Symbol</th><th>Strategy</th><th>Action</th><th>Reason</th><th>Lots</th><th>Spot</th><th>Max loss/lot</th><th>R</th><th>Flag</th><th>Mark</th><th>PINN z</th></tr>
+              <tr><th className="py-1"></th><th>Time</th><th>Symbol</th><th>Strategy</th><th>Action</th><th>Reason</th><th>Lots</th><th>Spot</th><th>Max loss/lot</th><th className="pl-4 pr-2 text-right">R</th><th>Flag</th><th>Mark</th><th>PINN z</th></tr>
             </thead>
             <tbody>
               {items.map((d: Json, i: number) => {
@@ -1737,7 +1737,7 @@ function LogsPage({ onAuthFail }: { onAuthFail: () => void }) {
     window.addEventListener('hashchange', sync)
     return () => window.removeEventListener('hashchange', sync)
   }, [])
-  const allLines = text.split('\n')
+  const allLines = text.trim() === '' ? [] : text.split('\n').filter((ln) => ln.length > 0)
   const visibleLines = allLines.filter((ln) => {
     if (errorsOnly && !/error|warn|critical|traceback|exception/i.test(ln)) return false
     if (filter.trim() && !ln.toLowerCase().includes(filter.trim().toLowerCase())) return false
@@ -1763,10 +1763,16 @@ function LogsPage({ onAuthFail }: { onAuthFail: () => void }) {
       </div>
     }>
       <ErrorBanner error={error} />
-      <div className="mb-1 text-[11px] text-slate-500">Showing {visibleLines.length} / {allLines.length} lines</div>
-      <pre className="h-[calc(100vh-270px)] min-h-[360px] overflow-auto whitespace-pre-wrap rounded bg-slate-950 p-3 font-mono text-xs leading-relaxed">
-        {visibleLines.map((ln, i) => <div key={i} className={lineTone(ln)}>{ln || ' '}</div>)}
-      </pre>
+      <div className="mb-1 text-[11px] text-slate-500">Showing {visibleLines.length} / {allLines.length} lines{text.trim() === '' ? ' · empty response' : ''}</div>
+      {visibleLines.length === 0 ? (
+        <div className="flex h-[calc(100vh-270px)] min-h-[360px] items-center justify-center rounded border border-slate-800 bg-slate-950 p-4 text-center text-sm text-slate-500">
+          {text.trim() === '' ? 'No log lines returned. The service may be idle, have no recent journal entries, or journal access is not permitted for the ui service user.' : 'No log lines match the current filter.'}
+        </div>
+      ) : (
+        <pre className="h-[calc(100vh-270px)] min-h-[360px] overflow-auto whitespace-pre-wrap rounded bg-slate-950 p-3 font-mono text-xs leading-relaxed">
+          {visibleLines.map((ln, i) => <div key={i} className={lineTone(ln)}>{ln}</div>)}
+        </pre>
+      )}
     </Card>
   )
 }
@@ -1907,11 +1913,11 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
     grid: { left: 45, right: 15, top: 28, bottom: 30 },
     legend: { top: 0, textStyle: { color: '#cbd5e1', fontSize: 11 } },
     xAxis: { type: 'category', data: strikeLabels, axisLabel: { color: '#94a3b8', fontSize: 10 }, axisLine: { lineStyle: { color: '#334155' } } },
-    yAxis: { type: 'value', name: 'IV %', nameTextStyle: { color: '#94a3b8' }, axisLabel: { color: '#94a3b8', fontSize: 10 }, splitLine: { lineStyle: { color: '#1e293b' } } },
+    yAxis: { type: 'value', name: 'IV %', nameTextStyle: { color: '#94a3b8' }, axisLabel: { color: '#94a3b8', fontSize: 10, formatter: (v: number) => `${fmtNum(v, 1)}%` }, splitLine: { lineStyle: { color: '#1e293b' } } },
     series: [
-      { name: 'CE IV', type: 'line', smooth: true, showSymbol: false, data: strikes.map((s) => (s.ce?.iv ?? null)), lineStyle: { color: '#34d399' }, itemStyle: { color: '#34d399' },
-        markLine: atmStrikeLabel ? { symbol: 'none', silent: true, lineStyle: { color: '#38bdf8', type: 'dashed', width: 1 }, label: { formatter: 'ATM', color: '#7dd3fc', fontSize: 10 }, data: [{ xAxis: atmStrikeLabel }] } : undefined },
-      { name: 'PE IV', type: 'line', smooth: true, showSymbol: false, data: strikes.map((s) => (s.pe?.iv ?? null)), lineStyle: { color: '#f87171' }, itemStyle: { color: '#f87171' } },
+      { name: 'CE IV', type: 'line', smooth: true, showSymbol: false, data: strikes.map((s) => { const v = Number(s.ce?.iv); return Number.isFinite(v) ? (v <= 2 ? v * 100 : v) : null }), lineStyle: { color: '#34d399' }, itemStyle: { color: '#34d399' },
+        markLine: atmStrikeLabel ? { symbol: 'none', silent: true, lineStyle: { color: '#38bdf8', type: 'dashed', width: 1 }, label: { show: false }, data: [{ xAxis: atmStrikeLabel }] } : undefined },
+      { name: 'PE IV', type: 'line', smooth: true, showSymbol: false, data: strikes.map((s) => { const v = Number(s.pe?.iv); return Number.isFinite(v) ? (v <= 2 ? v * 100 : v) : null }), lineStyle: { color: '#f87171' }, itemStyle: { color: '#f87171' } },
     ],
   }), [strikes, strikeLabels, atmStrikeLabel])
   const oiOption = useMemo(() => ({
@@ -1923,7 +1929,7 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
     yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10, formatter: (v: number) => fmtCompact(v) }, splitLine: { lineStyle: { color: '#1e293b' } } },
     series: [
       { name: 'CE OI', type: 'bar', stack: 'oi', data: visibleStrikes.map((s) => (s.ce?.oi ?? 0)), itemStyle: { color: '#10b981' },
-        markLine: visibleStrikes.some((s: Json) => s.is_atm) ? { symbol: 'none', silent: true, lineStyle: { color: '#38bdf8', type: 'dashed', width: 1 }, label: { formatter: 'ATM', color: '#7dd3fc', fontSize: 10 }, data: [{ xAxis: String(visibleStrikes.find((s: Json) => s.is_atm)?.strike) }] } : undefined },
+        markLine: visibleStrikes.some((s: Json) => s.is_atm) ? { symbol: 'none', silent: true, lineStyle: { color: '#38bdf8', type: 'dashed', width: 1 }, label: { show: false }, data: [{ xAxis: String(visibleStrikes.find((s: Json) => s.is_atm)?.strike) }] } : undefined },
       { name: 'PE OI', type: 'bar', stack: 'oi', data: visibleStrikes.map((s) => (s.pe?.oi ?? 0)), itemStyle: { color: '#ef4444' } },
     ],
   }), [visibleStrikes])
@@ -1987,10 +1993,10 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
       {(() => {
         const b3 = cockpit?.block3_live?.[symbol] as Json | undefined
           const age = b3?.age_sec as number | null | undefined
-          const ageTone = age === null || age === undefined ? 'text-slate-400' : age <= 30 ? 'text-emerald-400' : age > 60 ? 'text-rose-400' : 'text-amber-300'
+          const ageTone = (!marketOpen || age === null || age === undefined) ? 'text-slate-400' : age <= 30 ? 'text-emerald-400' : age > 60 ? 'text-rose-400' : 'text-amber-300'
           const i15 = b3?.i15_pass
           return (
-            <Card title={`Live Block 3 · ${symbol}`} right={<span className={`text-xs ${ageTone}`}>age {fmtAge(age as number | null)}</span>}>
+            <Card title={`Live Block 3 · ${symbol}`} right={<span className={`text-xs ${ageTone}`}>{marketOpen ? `age ${fmtAge(age as number | null)}` : 'final session data'}</span>}>
               <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                 <KV label="PCR_FLOW div" value={fmtNum(b3?.pcr_flow_div, 3)} />
                 <KV label="OB_PRESSURE" value={fmtNum(b3?.ob_pressure_30s, 3)} />
@@ -2143,7 +2149,7 @@ function ResearchPage({ onAuthFail }: { onAuthFail: () => void }) {
             <div className="mt-3 overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="text-left text-xs uppercase text-slate-500">
-                  <tr><th className="py-1">Date</th><th>Bucket</th><th>Symbol</th><th className="text-right">P&amp;L</th><th className="text-right">R</th><th className="text-right">L1 spread</th><th>I15</th><th>Exit</th></tr>
+                  <tr><th className="py-1">Date</th><th>Bucket</th><th>Symbol</th><th className="pl-3 text-right">P&amp;L</th><th className="px-3 text-right">R</th><th className="px-3 text-right">L1 spread</th><th className="px-2">I15</th><th className="pl-3">Exit</th></tr>
                 </thead>
                 <tbody>
                   {rows.map((r: Json, i: number) => {
@@ -2159,11 +2165,11 @@ function ResearchPage({ onAuthFail }: { onAuthFail: () => void }) {
                         <td className="py-1">{String(r.date ?? '—')}</td>
                         <td><Pill className={r.bucket === 'forward' ? 'bg-sky-500/15 text-sky-300 ring-sky-500/30' : 'bg-slate-600/20 text-slate-400 ring-slate-600/40'}>{String(r.bucket)}</Pill></td>
                         <td>{String(r.symbol ?? '—')}</td>
-                        <td className={`text-right font-mono ${(pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{fmtInr(pnl, 2)}</td>
-                        <td className="text-right font-mono">{rMult !== null && rMult !== undefined && Number.isFinite(Number(rMult)) ? fmtNum(rMult, 2) : '—'}</td>
-                        <td className="text-right font-mono text-xs text-slate-300">{l1Txt}</td>
-                        <td>{r.entry_i15_pass === null || r.entry_i15_pass === undefined ? '—' : r.entry_i15_pass ? <span className="text-emerald-400">pass</span> : <span className="text-rose-400">fail</span>}</td>
-                        <td className="text-slate-400">{String(r.exit_reason ?? (pnl !== null && pnl !== undefined ? ((pnl ?? 0) >= 0 ? 'target/time' : 'stop') : '—'))}</td>
+                        <td className={`pl-3 text-right font-mono ${(pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{fmtInr(pnl, 2)}</td>
+                        <td className="px-3 text-right font-mono">{rMult !== null && rMult !== undefined && Number.isFinite(Number(rMult)) ? fmtNum(rMult, 2) : '—'}</td>
+                        <td className="px-3 text-right font-mono text-xs text-slate-300">{l1Txt}</td>
+                        <td className="px-2">{r.entry_i15_pass === null || r.entry_i15_pass === undefined ? '—' : r.entry_i15_pass ? <span className="text-emerald-400">pass</span> : <span className="text-rose-400">fail</span>}</td>
+                        <td className="pl-3 text-slate-400">{String(r.exit_reason ?? (pnl !== null && pnl !== undefined ? ((pnl ?? 0) >= 0 ? 'target/time' : 'stop') : '—'))}</td>
                       </tr>
                     )
                   })}
@@ -2990,10 +2996,10 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
           <span className="hidden h-4 w-px bg-slate-800 sm:inline-block" />
           <div className="flex items-center gap-1.5">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Kind</span>
-            <div className="flex flex-wrap gap-1">
+            <div className="flex overflow-hidden rounded border border-slate-700">
               {OTHER_KINDS.map((k) => (
                 <button key={k.id || 'all'} onClick={() => chooseKind(k.id)}
-                  className={`rounded px-2 py-1 text-xs ${kind === k.id ? 'bg-slate-600 text-white' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'}`}>
+                  className={`border-r border-slate-700 px-2 py-1 text-xs last:border-r-0 ${kind === k.id ? 'bg-slate-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
                   {k.label}
                 </button>
               ))}
@@ -3518,7 +3524,11 @@ function RiskPage({ snapshot }: { snapshot: Json | null }) {
                 <div className="absolute -top-1 h-4 w-0.5 bg-rose-400" style={{ left: `${haltPct}%` }} title={`${fmtNum(dailyStopNewR, 2)}R entry halt (${fmtInr(dailyHalt)})`} />
               )}
             </div>
-            {haltPct !== null && <div className="mt-0.5 text-right text-[10px] text-rose-300/80">▲ {fmtNum(dailyStopNewR, 2)}R halt new entries at {fmtInr(dailyHalt)}</div>}
+            {haltPct !== null && (
+              <div className="relative h-3 text-[10px] text-rose-300/80">
+                <span className="absolute -translate-x-1/2 whitespace-nowrap" style={{ left: `${haltPct}%` }}>▲ {fmtNum(dailyStopNewR, 2)}R halt new entries ({fmtInr(dailyHalt)})</span>
+              </div>
+            )}
           </div>
         </div>
         <div className="mt-2 text-[11px] text-slate-500">Configured limits: 1R = {fmtNum(riskUnitPct * 100, 2)}% capital; max open loss {fmtNum(maxOpenR, 2)}R; daily stop new entries {fmtNum(dailyStopNewR, 2)}R / flatten {fmtNum(dailyFlattenR, 2)}R; ≤{maxPositions} positions and ≤{maxPerIndex} per index. Values above are current exposure.</div>
@@ -4022,8 +4032,8 @@ function FiiFlowChart({ last5 }: { last5: Json[] }) {
     xAxis: { type: 'category', data: last5.map((r: Json) => String(r.date).slice(5)), axisLabel: { color: '#94a3b8', fontSize: 10 } },
     yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10 }, splitLine: { lineStyle: { color: '#1e293b' } } },
     series: [
-      { name: 'FII cash', type: 'bar', data: last5.map((r: Json) => r.fii_cash ?? null), itemStyle: { color: '#f87171' } },
-      { name: 'DII cash', type: 'bar', data: last5.map((r: Json) => r.dii_cash ?? null), itemStyle: { color: '#34d399' } },
+      { name: 'FII cash', type: 'bar', data: last5.map((r: Json) => r.fii_cash ?? null), itemStyle: { color: '#38bdf8' } },
+      { name: 'DII cash', type: 'bar', data: last5.map((r: Json) => r.dii_cash ?? null), itemStyle: { color: '#f59e0b' } },
     ],
   }), [last5])
   return last5.length > 0 ? <EChart option={option} height={220} /> : <div className="text-xs text-slate-500">No 5-day FII/DII series.</div>
