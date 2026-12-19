@@ -215,6 +215,7 @@ function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
   const overview = snapshot?.overview
   const indices: Json[] = overview?.indices ?? []
   const gate = overview?.entry_gate
+  const gh = snapshot?.global_health as GlobalHealth | undefined
   const [eventsOpen, setEventsOpen] = useState(false)
   const [upcoming, setUpcoming] = useState<Json | null>(null)
   const [eventsErr, setEventsErr] = useState<string | null>(null)
@@ -250,10 +251,32 @@ function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
     }
   }
 
+  const dataTone = gh?.data_health === 'CLEAN'
+    ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
+    : gh?.data_health === 'DEGRADED'
+      ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+      : 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
+  const ev = gh?.event_today
+  const evLabel = ev?.stand_down ? 'STAND-DOWN'
+    : ev?.tier && ev.tier !== 'NONE'
+      ? (ev.has_tentative ? 'TENTATIVE' : `TIER-${ev.tier}`)
+      : 'NONE'
+  const evTone = ev?.stand_down
+    ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+    : ev?.tier && ev.tier !== 'NONE'
+      ? 'bg-amber-500/15 text-amber-300 ring-amber-500/30'
+      : 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
+  const opsOk = Boolean(gh?.auth_ok && gh?.backup_ok)
+  const opsLabel = opsOk ? 'OK' : (!gh?.auth_ok ? 'AUTH' : 'BACKUP')
+  const evTitleToday = (ev?.events ?? []).map((e: any) => `${e.event_name} (${e.event_ts_ist})`).join('; ')
+  const nextEv = ev?.next_event
+  const evFullTitle = [evTitleToday, nextEv ? `Next: ${nextEv.event_name} ${nextEv.event_date}${nextEv.is_tentative ? ' (tentative)' : ''}` : null]
+    .filter(Boolean).join(' · ') || 'No scheduled event'
+
   return (
     <header className="sticky top-0 z-20 border-b border-slate-800 bg-slate-950/95 backdrop-blur">
-      <div className="flex flex-wrap items-center gap-3 px-4 py-2">
-        <span className="text-sm font-semibold text-slate-100">StockAnalysis</span>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-4 py-2">
+        <span className="text-sm font-semibold tracking-tight text-slate-50">StockAnalysis</span>
         {overview && (
           <Pill className={overview.session?.phase === 'open'
             ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
@@ -262,21 +285,21 @@ function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
           </Pill>
         )}
         {overview && (
-          <>
+          <div className="flex items-center gap-1">
             <Pill className={gate === 'OPEN'
               ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
               : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}>
               entries: {gate}
             </Pill>
             <button onClick={() => void toggleGate()}
-              className="rounded border border-slate-700 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800">
-              {gate === 'PAUSED' ? 'Resume entries' : 'Pause entries'}
+              className="rounded border border-slate-700 px-2 py-0.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800">
+              {gate === 'PAUSED' ? 'Resume' : 'Pause'}
             </button>
-          </>
+          </div>
         )}
         {overview?.alert_summary && (
           <button onClick={() => setTab('alerts')}
-            className="relative rounded border border-slate-700 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800">
+            className="relative rounded border border-slate-700 px-2 py-0.5 text-[11px] font-medium text-slate-200 hover:bg-slate-800">
             Alerts
             {Number(overview.alert_summary.unread || 0) > 0 && (
               <span className="ml-1 rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
@@ -289,77 +312,60 @@ function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
             )}
           </button>
         )}
-        {snapshot?.global_health && (() => {
-          const gh = snapshot.global_health as GlobalHealth
-          const dataTone = gh.data_health === 'CLEAN'
-            ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
-            : gh.data_health === 'DEGRADED'
-              ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
-              : 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
-          const ev = gh.event_today
-          const evLabel = ev?.stand_down ? 'STAND-DOWN'
-            : ev?.tier && ev.tier !== 'NONE'
-              ? (ev.has_tentative ? 'TENTATIVE' : `TIER-${ev.tier}`)
-              : 'NONE'
-          const evTone = ev?.stand_down
-            ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
-            : ev?.tier && ev.tier !== 'NONE'
-              ? 'bg-amber-500/15 text-amber-300 ring-amber-500/30'
-              : 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
-          const opsOk = gh.auth_ok && gh.backup_ok
-          const opsLabel = opsOk ? 'OK' : (!gh.auth_ok ? 'AUTH' : 'BACKUP')
-          const evTitle = (ev?.events ?? []).map((e: any) => `${e.event_name} (${e.event_ts_ist})`).join('; ')
-          const ne = ev?.next_event as Json | null | undefined
-          const evFullTitle = [evTitle, ne ? `Next: ${ne.event_name} ${ne.event_date}${ne.is_tentative ? ' (tentative)' : ''}` : null]
-            .filter(Boolean).join(' · ') || 'No scheduled event'
-          return (
-            <>
-              <button onClick={() => navigateTo(setTab, 'ops')}
-                title={`Data health ${gh.data_health}${gh.max_gap_sec !== null && gh.max_gap_sec !== undefined ? ` · max gap ${fmtNum(gh.max_gap_sec, 0)}s` : ''}`}
-                className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${dataTone}`}>
-                Data: {gh.data_health}{gh.data_health === 'DEGRADED' && gh.max_gap_sec !== null && gh.max_gap_sec !== undefined ? ` ${fmtNum(gh.max_gap_sec, 0)}s` : ''}
-              </button>
-              <button onClick={() => void openEvents()} title={evFullTitle}
-                className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${evTone}`}>
-                Event: {evLabel}{ne ? ` · next ${String(ne.event_date).slice(5)}` : ''}
-              </button>
-              <button onClick={() => navigateTo(setTab, 'ops')}
-                title={opsOk ? 'Auth and backup OK' : `auth_ok=${gh.auth_ok} backup_ok=${gh.backup_ok}${gh.backup_reason ? ` (${gh.backup_reason})` : ''}`}
-                className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${opsOk ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}`}>
-                Ops: {opsLabel}
-              </button>
-            </>
-          )
-        })()}
-        <div className="flex flex-1 flex-wrap items-center gap-2 text-xs text-slate-300">
+        {gh && (
+          <div className="flex items-center gap-1 rounded-md border border-slate-800/80 bg-slate-900/50 p-0.5">
+            <button onClick={() => navigateTo(setTab, 'ops')}
+              title={`Data health ${gh.data_health}${gh.max_gap_sec !== null && gh.max_gap_sec !== undefined ? ` · max gap ${fmtNum(gh.max_gap_sec, 0)}s` : ''}`}
+              className={`rounded px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${dataTone}`}>
+              Data: {gh.data_health}{gh.data_health === 'DEGRADED' && gh.max_gap_sec !== null && gh.max_gap_sec !== undefined ? ` ${fmtNum(gh.max_gap_sec, 0)}s` : ''}
+            </button>
+            <button onClick={() => void openEvents()} title={evFullTitle}
+              className={`rounded px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${evTone}`}>
+              Event: {evLabel}{nextEv ? ` · next ${String(nextEv.event_date).slice(5)}` : ''}
+            </button>
+            <button onClick={() => navigateTo(setTab, 'ops')}
+              title={opsOk ? 'Auth and backup OK' : `auth_ok=${gh.auth_ok} backup_ok=${gh.backup_ok}${gh.backup_reason ? ` (${gh.backup_reason})` : ''}`}
+              className={`rounded px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${opsOk ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}`}>
+              Ops: {opsLabel}
+            </button>
+          </div>
+        )}
+        <div className="ml-auto flex items-center gap-2">
+          <span className="hidden text-[11px] text-slate-500 sm:inline" title="service commit">
+            {overview?.session?.deployed_sha ?? ''}
+          </span>
+          <span className="text-xs text-slate-400">{session.subject}</span>
+          <button onClick={onLogout}
+            className="rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-800">
+            Sign out
+          </button>
+        </div>
+      </div>
+      <div className="flex items-center gap-3 border-t border-slate-800/50 px-4 py-1">
+        <div className="flex shrink-0 items-center gap-1.5">
           {indices.map((idx) => (
-            <span key={idx.symbol} className="flex items-center gap-1.5 rounded border border-slate-800 px-2 py-1">
-              <span className="font-medium text-slate-200">{idx.symbol}</span>
-              <span>{fmtNum(idx.spot, 2)}</span>
-              <span className={(idx.change_pct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+            <div key={idx.symbol} className="flex items-center gap-1.5 rounded border border-slate-800 bg-slate-900/40 px-2 py-0.5 text-[11px] text-slate-300">
+              <span className="font-medium text-slate-100">{idx.symbol}</span>
+              <span className="font-mono">{fmtNum(idx.spot, 2)}</span>
+              <span className={(idx.change_pct ?? 0) >= 0 ? 'font-mono text-emerald-400' : 'font-mono text-rose-400'}>
                 {idx.change_pct !== null && idx.change_pct !== undefined ? `${idx.change_pct >= 0 ? '+' : ''}${fmtNum(idx.change_pct, 2)}%` : ''}
               </span>
-              <span className="text-slate-500">exp {idx.expiry || '—'}</span>
+              <span className="hidden text-slate-500 lg:inline">exp {idx.expiry || '—'}</span>
               <Pill className={dqTone(idx.dq)}>{idx.dq}</Pill>
-            </span>
+            </div>
           ))}
         </div>
-        <span className="text-xs text-slate-500">{overview?.session?.deployed_sha ?? ''}</span>
-        <span className="text-xs text-slate-400">{session.subject}</span>
-        <button onClick={onLogout} className="rounded border border-slate-700 px-2 py-1 text-xs text-slate-300 hover:bg-slate-800">
-          Sign out
-        </button>
+        <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
+          {TABS.map((t) => (
+            <button key={t.id} onClick={() => navigateTo(setTab, t.id)}
+              className={`shrink-0 rounded-t px-2.5 py-1 text-[13px] ${tab === t.id
+                ? 'bg-slate-900 text-sky-300 ring-1 ring-inset ring-slate-700'
+                : 'text-slate-400 hover:bg-slate-900/60 hover:text-slate-200'}`}>
+              {t.label}
+            </button>
+          ))}
+        </nav>
       </div>
-      <nav className="flex gap-1 overflow-x-auto px-3 pb-1">
-        {TABS.map((t) => (
-          <button key={t.id} onClick={() => navigateTo(setTab, t.id)}
-            className={`rounded-t px-3 py-1.5 text-sm ${tab === t.id
-              ? 'bg-slate-900 text-sky-300 ring-1 ring-inset ring-slate-700'
-              : 'text-slate-400 hover:bg-slate-900/60 hover:text-slate-200'}`}>
-            {t.label}
-          </button>
-        ))}
-      </nav>
       {eventsOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setEventsOpen(false)}>
           <div className="max-h-[80vh] w-full max-w-3xl overflow-auto rounded-lg border border-slate-700 bg-slate-900 p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
@@ -3867,8 +3873,11 @@ function DailySection({ doc, onOpenSectorRotation }: { doc: Json; onOpenSectorRo
   const options = (doc.options_internals as Json | undefined) ?? {}
   const week52 = sections.week52 as Json | undefined
   const indices = ((doc.market as Json | undefined)?.indices as Json[] | undefined) ?? []
-  const pRows = ((participant?.last5 as Json[] | undefined) ?? [])[0] as Json | undefined
-  const pNames = pRows ? Object.keys(pRows).filter((k) => k !== 'date') : []
+  const pDays = (participant?.last5 as Json[] | undefined) ?? []
+  const [pIdx, setPIdx] = useState(0)
+  const safeIdx = Math.min(pIdx, Math.max(0, pDays.length - 1))
+  const pRows = pDays[safeIdx] as Json | undefined
+  const pNames = pDays[0] ? Object.keys(pDays[0]).filter((k) => k !== 'date') : []
   return (
     <section id={`daily-${String(doc.date)}`} className="space-y-3">
       <Card title={`${fmtDateIst(String(doc.date))} · Day info`} right={<span className="text-xs text-slate-500">generated {fmtIst(String(doc.generated_at ?? ''))}</span>}>
@@ -3897,23 +3906,65 @@ function DailySection({ doc, onOpenSectorRotation }: { doc: Json; onOpenSectorRo
             </>
           )}
         </Card>
-        <Card title={`Participant-wise OI${pRows?.date ? ` · ${String(pRows.date)}` : ''}`}>
+        <Card title="Participant-wise OI"
+          right={pDays.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1">
+              {pDays.map((d: Json, i: number) => (
+                <button key={String(d.date ?? i)} onClick={() => setPIdx(i)}
+                  className={`rounded px-1.5 py-0.5 text-[11px] ${i === safeIdx
+                    ? 'bg-sky-600 text-white'
+                    : 'border border-slate-700 text-slate-300 hover:bg-slate-800'}`}>
+                  {String(d.date ?? '—').slice(5)}
+                </button>
+              ))}
+            </div>
+          ) : undefined}>
           {!pRows ? <div className="text-sm text-slate-500">No participant OI data.</div> : (
-            <table className="w-full text-sm">
-              <thead className="text-left text-xs uppercase text-slate-500"><tr><th className="py-1">Participant</th><th>Net</th><th>Long</th><th>Short</th></tr></thead>
-              <tbody>
-                {pNames.map((name) => {
-                  const val = pRows[name] as Json
-                  return (
-                    <tr key={name} className="border-t border-slate-800/60">
-                      <td className="py-1">{name}</td>
-                      <td className={Number(val?.Net) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtNum(val?.Net, 0)}</td>
-                      <td>{fmtNum(val?.Long, 0)}</td><td>{fmtNum(val?.Short, 0)}</td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+            <>
+              <div className="mb-1 text-[11px] text-slate-500">
+                {String(pRows.date)} · Net / Long / Short contracts · {pDays.length} session(s) available
+              </div>
+              <table className="w-full text-sm">
+                <thead className="text-left text-xs uppercase text-slate-500"><tr><th className="py-1">Participant</th><th>Net</th><th>Long</th><th>Short</th></tr></thead>
+                <tbody>
+                  {pNames.map((name) => {
+                    const val = pRows[name] as Json
+                    return (
+                      <tr key={name} className="border-t border-slate-800/60">
+                        <td className="py-1">{name}</td>
+                        <td className={Number(val?.Net) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtNum(val?.Net, 0)}</td>
+                        <td>{fmtNum(val?.Long, 0)}</td><td>{fmtNum(val?.Short, 0)}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+              {pDays.length > 1 && (
+                <div className="mt-3 overflow-x-auto">
+                  <div className="mb-1 text-[11px] uppercase tracking-wide text-slate-500">Net OI · last {pDays.length} sessions</div>
+                  <table className="w-full text-xs">
+                    <thead className="text-left text-slate-500">
+                      <tr><th className="py-1">Date</th>{pNames.map((n) => <th key={n} className="text-right">{n}</th>)}</tr>
+                    </thead>
+                    <tbody>
+                      {pDays.map((d: Json, di: number) => (
+                        <tr key={String(d.date ?? di)} className={`border-t border-slate-800/60 ${di === safeIdx ? 'bg-sky-950/30' : ''}`}>
+                          <td className="py-1 font-mono text-slate-400">{String(d.date ?? '—')}</td>
+                          {pNames.map((n) => {
+                            const netVal = (d[n] as Json | undefined)?.Net
+                            return (
+                              <td key={n} className={`text-right font-mono ${Number(netVal) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                {fmtNum(netVal, 0)}
+                              </td>
+                            )
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
           )}
         </Card>
         <Card title="52-week High / Low">
