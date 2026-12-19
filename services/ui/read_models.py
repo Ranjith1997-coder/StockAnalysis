@@ -6,9 +6,11 @@ manifests on disk and whitelisted journald tails. Writes live in
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import threading
@@ -38,6 +40,7 @@ from lib.alerts import (
     list_alerts,
 )
 from lib.daily_info import list_daily_dates, load_daily_info
+from lib.fno.event_calendar import get_event_status
 from lib.fno.option_math import daily_expected_move, expected_move_sigma
 from lib import live_quotes, market_hours, score_index, sector_rrg
 from lib.pulse import (
@@ -643,7 +646,8 @@ def get_ops_state(settings: Settings, now: datetime | None = None) -> dict:
                 "files": manifest.get("files"),
                 "chain_keys": sum(1 for k in rows if str(k).startswith("chain:")),
                 "snapshots_taken": manifest.get("snapshots_taken"),
-                "expected_snapshots": manifest.get("expected_snapshots"),
+                "expected_snapshots": (manifest.get("expected_snapshots")
+                                       or manifest.get("expected_chain_snapshots")),
             })
         except (OSError, ValueError) as exc:
             logger.warning("[ui-read] capture manifest unreadable: %s", exc)
@@ -768,6 +772,7 @@ def get_overview(redis, settings: Settings, now: datetime | None = None) -> dict
         "alert_summary": alert_summary,
         "pulse_meta": pulse_latest_meta(settings.data_dir),
         "entry_gate": entry_gate,
+        "risk_limits": _risk_limits(redis, settings),
         "ops": ops,
     }
 
@@ -777,6 +782,8 @@ def build_snapshot(redis, settings: Settings, now: datetime | None = None) -> di
     return {
         "overview": get_overview(redis, settings, now),
         "positions": get_positions(redis, settings, now),
+        "global_health": get_global_health(redis, settings, now),
+        "sa_live": get_sa_live(redis, settings, now),
     }
 
 
@@ -1416,3 +1423,690 @@ def get_live_global(redis, settings: Settings, now: datetime | None = None) -> d
     }
     _LIVE_GLOBAL_CACHE[cache_key] = (mon, result)
     return result
+
+
+# ── P0 owner cockpit read models (cached, read-only) ──────────────────────
+
+_TTL_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+_TTL_CACHE_LOCK = threading.Lock()
+
+
+def clear_read_cache() -> None:
+    with _TTL_CACHE_LOCK:
+        _TTL_CACHE.clear()
+
+
+def _ttl_cached(name: str, settings: Settings, now: datetime | None,
+                ttl_s: float, loader):
+    if now is not None:
+        return loader()
+    key = (name, str(settings.data_dir))
+    mon = time.monotonic()
+    with _TTL_CACHE_LOCK:
+        hit = _TTL_CACHE.get(key)
+        if hit is not None and mon - hit[0] < ttl_s:
+            return hit[1]
+    value = loader()
+    with _TTL_CACHE_LOCK:
+        _TTL_CACHE[key] = (time.monotonic(), value)
+    return value
+
+
+def _risk_limits(redis, settings: Settings) -> dict:
+    cfg = {}
+    try:
+        cfg = redis.hgetall("paper:config") or {}
+    except Exception as exc:
+        logger.debug("[ui-read] paper:config read failed: %s", exc)
+    def _cfg_num(key, default, cast=float):
+        raw = cfg.get(key)
+        if raw in (None, ""):
+            return default
+        try:
+            return cast(float(raw)) if cast is int else cast(raw)
+        except (TypeError, ValueError):
+            return default
+    return {
+        "max_positions": _cfg_num("max_positions", int(os.environ.get("PAPER_MAX_POSITIONS", "8")), int),
+        "max_per_index": int(os.environ.get("PAPER_MAX_PER_INDEX", "2")),
+        "max_open_r": float(os.environ.get("PAPER_MAX_OPEN_R", "5.0")),
+        "daily_stop_new_entries_r": float(os.environ.get("PAPER_DAILY_STOP_NEW_R", "-2.0")),
+        "daily_flatten_r": float(os.environ.get("PAPER_DAILY_FLATTEN_R", "-3.0")),
+        "risk_unit_pct": float(os.environ.get("PAPER_RISK_UNIT_PCT", "0.01")),
+        "risk_scale": _cfg_num("risk_scale", 1.0),
+    }
+
+
+def _backup_status(settings: Settings) -> dict:
+    target = bool(os.environ.get("BACKUP_TARGET"))
+    status: dict = {}
+    path = Path(settings.data_dir) / "ops" / "backup_status.json"
+    if path.exists():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                status = raw
+        except (OSError, ValueError) as exc:
+            logger.debug("[ui-read] backup status unreadable: %s", exc)
+    last_ts = status.get("last_push_ts")
+    ok = bool(target and status.get("last_push_ok"))
+    reason = None
+    if not target:
+        reason = "TARGET_UNSET"
+    elif not status:
+        reason = "NO_STATUS_FILE"
+    elif not status.get("last_push_ok"):
+        reason = "LAST_PUSH_FAILED"
+    return {
+        "target_configured": target,
+        "last_push_ts": last_ts,
+        "last_push_ok": bool(status.get("last_push_ok")),
+        "last_restore_drill_ts": status.get("last_restore_drill_ts"),
+        "last_restore_drill_ok": bool(status.get("last_restore_drill_ok")),
+        "history_7d": status.get("history_7d") if isinstance(status.get("history_7d"), list) else [],
+        "backup_ok": ok,
+        "backup_reason": reason,
+    }
+
+
+def _event_today(settings: Settings, now: datetime) -> dict:
+    path = Path(settings.data_dir) / "events_2027.csv"
+    return get_event_status(now.date(), path if path.exists() else None)
+
+
+def get_global_health(redis, settings: Settings, now: datetime | None = None) -> dict:
+    now = _now(now)
+
+    def _load():
+        session = session_state(now)
+        data_health = "UNKNOWN"
+        max_gap = None
+        if session["phase"] == "open":
+            ages = []
+            missing = False
+            for sym in constant.LIVE_OPTIONS_INDICES:
+                try:
+                    agg = redis.hgetall(f"data:options_agg:{sym}") or {}
+                except Exception as exc:
+                    logger.debug("[ui-read] health agg read failed %s: %s", sym, exc)
+                    agg = {}
+                age = _age_s(agg.get("last_updated"), now.timestamp())
+                if age is None:
+                    missing = True
+                else:
+                    ages.append(age)
+            if ages:
+                max_gap = round(max(ages), 1)
+                data_health = "DEGRADED" if (missing or max_gap > 60.0) else "CLEAN"
+        services = _services(redis, now)
+        auth_ok = any(
+            str(s.get("name") or "").split(":", 1)[0] == "auth-service" and s.get("ok")
+            for s in services
+        )
+        backup = _backup_status(settings)
+        event = _event_today(settings, now)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "data_health": data_health,
+            "max_gap_sec": max_gap,
+            "auth_ok": bool(auth_ok),
+            "backup_ok": backup["backup_ok"],
+            "backup_last_ts": backup["last_push_ts"],
+            "backup_reason": backup["backup_reason"],
+            "event_today": {
+                "tier": event.get("tier", "NONE"),
+                "name": (event.get("events") or [{}])[0].get("event_name") if event.get("events") else None,
+                "stand_down": bool(event.get("stand_down_intraday")),
+                "has_tentative": bool(event.get("has_tentative")),
+                "events": event.get("events", []),
+            },
+        }
+    return _ttl_cached("global_health", settings, now, 15.0, _load)
+
+
+def _parse_live_tick(raw) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    if not isinstance(raw, str) or not raw:
+        return {}
+    try:
+        v = json.loads(raw)
+        if isinstance(v, dict):
+            return v
+    except (ValueError, TypeError) as exc:
+        logger.debug("[ui-read] live tick json parse failed: %s", exc)
+    try:
+        v = ast.literal_eval(raw)
+        return v if isinstance(v, dict) else {}
+    except (ValueError, SyntaxError) as exc:
+        logger.debug("[ui-read] live tick literal parse failed: %s", exc)
+        return {}
+
+
+def _i15_for_symbol(redis, symbol: str, agg: dict, now: datetime):
+    expiry = str(agg.get("expiry") or "")[:10]
+    atm = _f(agg.get("atm_strike"))
+    if not expiry or atm is None:
+        return None
+    try:
+        live = redis.hgetall(f"data:options_live:{symbol}:{expiry}") or {}
+    except Exception as exc:
+        logger.debug("[ui-read] options_live read failed %s: %s", symbol, exc)
+        return None
+    ok_all = True
+    found = False
+    for ot in ("CE", "PE"):
+        row = _parse_live_tick(live.get(f"{float(atm)}_{ot}") or live.get(f"{atm}_{ot}"))
+        if not row:
+            return None
+        bid, ask = _f(row.get("bid")), _f(row.get("ask"))
+        if bid is None or ask is None or bid <= 0 or ask < bid:
+            return None
+        found = True
+        mid = (bid + ask) / 2.0
+        if mid <= 0 or (ask - bid) / mid > 0.03:
+            ok_all = False
+    return ok_all if found else None
+
+
+def get_sa_live(redis, settings: Settings, now: datetime | None = None) -> dict:
+    now = _now(now)
+
+    def _load():
+        fallback = {
+            "status": "IDLE", "bnf_pct_from_open": None, "trigger_pct": 0.15,
+            "target_i15_spread_pct": None, "target_i15_oi": None, "i15_pass": None,
+        }
+        session = session_state(now)
+        if session["phase"] != "open":
+            return fallback
+        try:
+            tick = redis.hgetall("data:tick:BANKNIFTY") or {}
+            agg = redis.hgetall("data:options_agg:BANKNIFTY") or {}
+        except Exception as exc:
+            logger.debug("[ui-read] S-A live Redis read failed: %s", exc)
+            return fallback
+        last = _f(tick.get("last_price"))
+        op = _f(tick.get("open") or tick.get("open_price"))
+        pct = round((last - op) / op * 100.0, 3) if (last is not None and op) else None
+        spread_pct = None
+        oi_val = None
+        i15 = None
+        expiry = str(agg.get("expiry") or "")[:10]
+        atm = _f(agg.get("atm_strike"))
+        if expiry and atm is not None:
+            try:
+                live = redis.hgetall(f"data:options_live:BANKNIFTY:{expiry}") or {}
+            except Exception as exc:
+                logger.debug("[ui-read] S-A options_live read failed: %s", exc)
+                live = {}
+            row = _parse_live_tick(live.get(f"{float(atm)}_CE") or live.get(f"{atm}_CE"))
+            bid, ask = _f(row.get("bid")), _f(row.get("ask"))
+            if bid is not None and ask is not None and bid > 0 and ask >= bid:
+                mid = (bid + ask) / 2.0
+                if mid > 0:
+                    spread_pct = round((ask - bid) / mid * 100.0, 3)
+                    i15 = bool(spread_pct <= 3.0)
+            oi_val = _f(row.get("oi"))
+        status = "TRIGGERED" if (pct is not None and pct >= 0.15) else "ARMED"
+        return {
+            "status": status, "bnf_pct_from_open": pct, "trigger_pct": 0.15,
+            "target_i15_spread_pct": spread_pct, "target_i15_oi": oi_val,
+            "i15_pass": i15,
+        }
+    return _ttl_cached("sa_live", settings, now, 5.0, _load)
+
+
+def _clean_sessions(settings: Settings) -> dict:
+    fallback = {"clean": 0, "total": 0, "rate_pct": None, "target_sessions": 60}
+    path = Path(settings.data_dir) / "shadow" / "s_a_session_health.parquet"
+    if not path.exists():
+        return fallback
+    try:
+        frame = pd.read_parquet(path)
+    except Exception as exc:
+        logger.debug("[ui-read] session health ledger unreadable: %s", exc)
+        return fallback
+    if frame.empty:
+        return fallback
+    clean = 0
+    for row in frame.to_dict("records"):
+        status = str(row.get("status") or row.get("verdict") or "").upper()
+        if status in ("OK", "CLEAN"):
+            clean += 1
+    total = int(len(frame))
+    return {"clean": clean, "total": total,
+            "rate_pct": round(clean / total * 100.0, 1) if total else None,
+            "target_sessions": 60}
+
+
+def _registry_summary(settings: Settings) -> dict:
+    fallback = {"eod_vrp_track": "CLOSED", "total_trials": 0, "hypotheses": []}
+    path = Path(getattr(settings, "app_dir", Path(__file__).resolve().parents[2])) / "research" / "registry.yaml"
+    if not path.exists():
+        path = Path(__file__).resolve().parents[2] / "research" / "registry.yaml"
+    if not path.exists():
+        return fallback
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        logger.debug("[ui-read] registry unreadable: %s", exc)
+        return fallback
+    try:
+        import yaml
+        doc = yaml.safe_load(raw)
+    except Exception as exc:
+        logger.debug("[ui-read] registry YAML parse failed (fallback regex): %s", exc)
+        doc = None
+    hyps = []
+    if isinstance(doc, dict):
+        overrides = {}
+        for key, val in doc.items():
+            if not isinstance(key, str) or not isinstance(val, dict):
+                continue
+            m = re.match(r"(H-\d+)-", key)
+            if not m:
+                continue
+            hid = m.group(1)
+            st = str(val.get("status") or val.get("decision") or "").upper()
+            if "NOT_ADMITTED" in st or "NOT ADMITTED" in st or "REJECTED_NO_RERUN" in st:
+                overrides[hid] = "NOT_ADMITTED" if "NOT" in st and "ADMITTED" in st else "REJECTED"
+            elif "REJECTED" in st or "KILLED" in st:
+                overrides[hid] = "REJECTED"
+        for section in ("hypotheses", "planned"):
+            for item in (doc.get(section) or []):
+                if isinstance(item, dict) and item.get("id"):
+                    raw_id = str(item.get("id"))
+                    hid = raw_id.split(" ", 1)[0]
+                    text = json.dumps(item, default=str)
+                    status = overrides.get(hid)
+                    if not status:
+                        status = _infer_status(text)
+                    if hid == "H-004" and "SHADOW" in text.upper():
+                        status = "SHADOW"
+                    if hid == "H-008":
+                        status = "PARKED"
+                    dsr = item.get("dsr")
+                    if dsr is None and hid == "H-006":
+                        val = doc.get("H-006-validation-2026-12-18") or {}
+                        dsr = val.get("dsr") if isinstance(val, dict) else None
+                    hyps.append({
+                        "id": raw_id,
+                        "title": item.get("title"),
+                        "status": status,
+                        "trials": item.get("trials"),
+                        "dsr": dsr,
+                    })
+    if not hyps:
+        total = sum(int(m) for m in re.findall(
+            r"(?m)^\s*trials(?:_added|_consumed)?:\s*(\d+)\s*$", raw))
+        for m in re.finditer(r"(?m)^\s*-\s+id:\s*(H-\d+)(.*?)(?=^\s*-\s+id:|\Z)", raw, re.S):
+            hid, block = m.group(1), m.group(2)
+            dsr_m = re.search(r"(?m)^\s*dsr:\s*([\d.]+)", block)
+            hyps.append({"id": hid, "title": None, "status": _infer_status(block),
+                         "trials": None, "dsr": float(dsr_m.group(1)) if dsr_m else None})
+        return {"eod_vrp_track": "CLOSED", "total_trials": total, "hypotheses": hyps}
+    total = 0
+    for h in hyps:
+        tr = h.get("trials")
+        if isinstance(tr, (int, float)):
+            total += int(tr)
+        elif isinstance(tr, str):
+            m = re.match(r"\s*(\d+)", tr)
+            if m:
+                total += int(m.group(1))
+    for key, val in doc.items():
+        if isinstance(val, dict):
+            for field in ("trials_added", "trials_consumed", "trials_ratified"):
+                n = val.get(field)
+                if isinstance(n, (int, float)):
+                    total += int(n)
+    return {"eod_vrp_track": "CLOSED", "total_trials": total, "hypotheses": hyps}
+
+
+def _infer_status(text: str) -> str:
+    t = text.upper()
+    if "REJECTED" in t or "KILLED" in t:
+        return "REJECTED"
+    if "SHADOW" in t and "FORWARD" in t:
+        return "SHADOW"
+    if "NOT PROMOTABLE" in t:
+        return "NOT_PROMOTABLE"
+    if "NOT_ADMITTED" in t or "NOT ADMITTED" in t:
+        return "NOT_ADMITTED"
+    if "SHADOW" in t:
+        return "SHADOW"
+    if "PARKED" in t:
+        return "PARKED"
+    if "DRAFT" in t:
+        return "DRAFT"
+    return "UNKNOWN"
+
+
+def get_research_governance(settings: Settings, now: datetime | None = None) -> dict:
+    now = _now(now)
+
+    def _load():
+        health = _clean_sessions(settings)
+        shadow = get_shadow_state(settings)
+        summary = shadow.get("summary") or {}
+        rows = shadow.get("rows") or []
+        fwd = [r for r in rows if r.get("bucket") == "forward"]
+        slippage = []
+        for row in fwd:
+            for key in ("entry_leg_short_spread_pct", "entry_leg_wing_spread_pct"):
+                val = _f(row.get(key))
+                if val is not None:
+                    slippage.append(val)
+        avg_slip = round(sum(slippage) / len(slippage), 3) if slippage else None
+        sa = {
+            "status": "SHADOW_FROZEN",
+            "in_sample_trades": int(summary.get("in_sample_rows", 0) or 0),
+            "forward_trades": int(summary.get("forward_rows", 0) or 0),
+            "kill_gate_n": 20, "promote_gate_n": 30,
+            "forward_pnl_inr": summary.get("forward_pnl", 0.0),
+            "avg_l1_slippage_pct_credit": avg_slip,
+            "recent_rows": rows[:5],
+        }
+        h004 = {"status": "PASSIVE_BENCHMARK", "forward_trades": 0, "pnl_inr": 0.0}
+        hpath = Path(settings.data_dir) / "shadow" / "h004_sh2.parquet"
+        if hpath.exists():
+            try:
+                hdf = pd.read_parquet(hpath)
+                pnl_col = next((c for c in ("net_pnl", "pnl", "pnl_inr") if c in hdf.columns), None)
+                h004["forward_trades"] = int(len(hdf))
+                if pnl_col and not hdf.empty:
+                    h004["pnl_inr"] = round(float(pd.to_numeric(hdf[pnl_col], errors="coerce").sum()), 2)
+            except Exception as exc:
+                logger.debug("[ui-read] H-004 ledger unreadable: %s", exc)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "clean_sessions": health,
+            "s_a": sa,
+            "h_004_sh2": h004,
+            "registry_summary": _registry_summary(settings),
+        }
+    return _ttl_cached("research_governance", settings, now, 60.0, _load)
+
+
+def _host_health(settings: Settings) -> dict:
+    out = {"cpu_pct": None, "mem_pct": None, "disk_pct": None,
+           "ac_online": None, "battery_pct": None}
+    try:
+        usage = shutil.disk_usage(Path(settings.data_dir) if Path(settings.data_dir).exists() else Path("."))
+        out["disk_pct"] = round(usage.used / usage.total * 100.0, 1) if usage.total else None
+    except OSError as exc:
+        logger.debug("[ui-read] disk usage unavailable: %s", exc)
+    try:
+        import psutil
+        out["cpu_pct"] = round(float(psutil.cpu_percent(interval=None)), 1)
+        out["mem_pct"] = round(float(psutil.virtual_memory().percent), 1)
+    except Exception as exc:
+        logger.debug("[ui-read] psutil unavailable: %s", exc)
+    power = Path("/sys/class/power_supply")
+    if power.exists():
+        ac_vals = []
+        bats = []
+        try:
+            for d in power.iterdir():
+                ptype = (d / "type").read_text().strip() if (d / "type").exists() else ""
+                if ptype == "Mains":
+                    online = (d / "online").read_text().strip() if (d / "online").exists() else ""
+                    if online in ("0", "1"):
+                        ac_vals.append(online == "1")
+                elif ptype == "Battery" and (d / "capacity").exists():
+                    cap = _f((d / "capacity").read_text().strip())
+                    if cap is not None:
+                        bats.append(cap)
+        except OSError as exc:
+            logger.debug("[ui-read] power_supply read failed: %s", exc)
+        if ac_vals:
+            out["ac_online"] = all(ac_vals)
+        if bats:
+            out["battery_pct"] = round(sum(bats) / len(bats), 1)
+    return out
+
+
+def get_ops_health(redis, settings: Settings, now: datetime | None = None) -> dict:
+    now = _now(now)
+
+    def _load():
+        today = now.date().isoformat()
+        ops = get_ops_state(settings, now)
+        cap_old = ops.get("capture") or {}
+        manifest_path = Path(settings.data_dir) / "options_history" / "eod" / today / "manifest.json"
+        completeness = None
+        taken, expected = _f(cap_old.get("snapshots_taken")), _f(cap_old.get("expected_snapshots"))
+        if taken is not None and expected:
+            completeness = round(taken / expected * 100.0, 1)
+        health_row = None
+        hpath = Path(settings.data_dir) / "shadow" / "s_a_session_health.parquet"
+        if hpath.exists():
+            try:
+                hdf = pd.read_parquet(hpath)
+                hit = hdf[hdf["date"].astype(str) == today] if "date" in hdf.columns else hdf.iloc[0:0]
+                if not hit.empty:
+                    health_row = hit.iloc[-1].to_dict()
+            except Exception as exc:
+                logger.debug("[ui-read] session health row read failed: %s", exc)
+        if health_row is not None:
+            status = "CLEAN" if str(health_row.get("status") or health_row.get("verdict") or "").upper() in ("OK", "CLEAN") else "DEGRADED"
+            max_gap = _f(health_row.get("max_gap_s"))
+        elif manifest_path.exists():
+            status = "CLEAN" if (completeness is not None and completeness >= 95.0) else "DEGRADED"
+            max_gap = None
+        else:
+            status, max_gap = "UNKNOWN", None
+        backup = _backup_status(settings)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "as_of": now.isoformat(timespec="seconds"),
+            "capture_today": {
+                "status": status,
+                "completeness_pct": completeness,
+                "max_gap_sec": max_gap,
+                "ws_reconnects": None,
+                "manifest_path": str(manifest_path) if manifest_path.exists() else None,
+            },
+            "backups": {
+                "target_configured": backup["target_configured"],
+                "last_push_ts": backup["last_push_ts"],
+                "last_push_ok": backup["last_push_ok"],
+                "last_restore_drill_ts": backup["last_restore_drill_ts"],
+                "last_restore_drill_ok": backup["last_restore_drill_ok"],
+                "history_7d": backup["history_7d"],
+            },
+            "host": _host_health(settings),
+            "timers": ops.get("timers") or {"items": [], "error": None},
+            "services": _services(redis, now),
+        }
+    return _ttl_cached("ops_health", settings, now, 15.0, _load)
+
+
+def _macro4(redis, settings: Settings, now: datetime) -> list[dict]:
+    wanted = [
+        ("ES=F", "ES_FUT"), ("BZ=F", "BRENT"), ("INR=X", "USDINR"),
+        ("^TNX", "US10Y"), ("^VIX", "USVIX"),
+    ]
+    try:
+        live = get_live_global(redis, settings, now)
+    except Exception as exc:
+        logger.debug("[ui-read] live global unavailable for cockpit: %s", exc)
+        live = {"groups": {}, "stale": True, "age_s": None}
+    rows_by_sym = {}
+    for group in (live.get("groups") or {}).values():
+        for row in (group or {}).get("rows") or []:
+            rows_by_sym[str(row.get("symbol") or "")] = row
+    stale = bool(live.get("stale"))
+    out = []
+    for label, key in wanted:
+        row = rows_by_sym.get(key)
+        if not row:
+            out.append({"sym": label, "key": key, "price": None, "chg_pct": None,
+                        "chg_bp": None, "status": "UNAVAILABLE", "age_sec": None})
+            continue
+        status = "STALE" if stale else "OK"
+        out.append({
+            "sym": label, "key": key, "price": row.get("price"), "chg_pct": row.get("chg_pct"),
+            "chg_bp": row.get("chg_bp"), "status": status,
+            "age_sec": live.get("age_s"),
+        })
+    return out
+
+
+def _preopen_gap(redis) -> dict:
+    result = {"NIFTY": None, "BANKNIFTY": None, "SENSEX": None, "captured_at": None}
+    raw = None
+    try:
+        h = redis.hgetall("data:preopen_gap") or {}
+        if h:
+            raw = dict(h)
+        else:
+            val = redis.get("data:preopen_gap")
+            if isinstance(val, str) and val:
+                raw = json.loads(val)
+    except Exception as exc:
+        logger.debug("[ui-read] preopen gap read failed: %s", exc)
+        return result
+    if not isinstance(raw, dict):
+        return result
+    for sym in ("NIFTY", "BANKNIFTY", "SENSEX"):
+        result[sym] = _f(raw.get(sym))
+    result["captured_at"] = raw.get("captured_at")
+    return result
+
+
+def _participant_oi_extreme(settings: Settings) -> dict:
+    fallback = {"asof_date": None, "fii_fut_long_pct": None, "fii_5d_z": None, "flag": "UNAVAILABLE"}
+    folder = Path(settings.data_dir) / "eod_warehouse" / "participant_oi"
+    if not folder.exists():
+        return fallback
+    files = sorted(folder.glob("*.parquet"))[-30:]
+    rows = []
+    for f in files:
+        try:
+            df = pd.read_parquet(f)
+        except Exception as exc:
+            logger.debug("[ui-read] participant_oi unreadable %s: %s", f, exc)
+            continue
+        if df.empty or "participant" not in df.columns:
+            continue
+        fii = df[df["participant"].astype(str).str.upper() == "FII"]
+        if fii.empty:
+            continue
+        r = fii.iloc[-1]
+        long_v, short_v = _f(r.get("future_index_long")), _f(r.get("future_index_short"))
+        if long_v is None or short_v is None or (long_v + short_v) <= 0:
+            continue
+        rows.append({"date": str(r.get("date") or f.stem), "frac": long_v / (long_v + short_v)})
+    if not rows:
+        return fallback
+    rows.sort(key=lambda x: x["date"])
+    fracs = pd.Series([r["frac"] for r in rows], dtype=float)
+    latest = float(fracs.iloc[-1])
+    z = None
+    if len(fracs) >= 20:
+        changes = fracs.diff(5).dropna().iloc[-20:]
+        if len(changes) >= 2 and changes.std(ddof=0) > 0:
+            z = round(float((changes.iloc[-1] - changes.mean()) / changes.std(ddof=0)), 3)
+    flag = "EXTREME_HIGH" if latest >= 0.75 else ("EXTREME_LOW" if latest <= 0.20 else "NORMAL")
+    return {"asof_date": rows[-1]["date"], "fii_fut_long_pct": round(latest, 4),
+            "fii_5d_z": z, "flag": flag}
+
+
+def _analysis_block3(redis, now: datetime) -> dict:
+    out = {}
+    for sym in constant.LIVE_OPTIONS_INDICES:
+        out[sym] = {"pcr_flow_div": None, "ob_pressure_30s": None,
+                    "basis_pct": None, "i15_pass": None, "age_sec": None}
+    try:
+        entries = redis.xrevrange("analysis:results", max="+", min="-", count=3000)
+    except Exception as exc:
+        logger.debug("[ui-read] analysis:results read failed: %s", exc)
+        entries = []
+    latest_ts: dict[str, float] = {}
+    for entry in entries or []:
+        try:
+            _eid, fields = entry
+            sym = str(fields.get("symbol") or "")
+            if sym not in out:
+                continue
+            if out[sym]["age_sec"] is not None and sym in latest_ts and all(
+                    v is not None for k, v in out[sym].items() if k != "age_sec"):
+                continue
+            raw = fields.get("analysis_json") or "{}"
+            analysis = json.loads(raw) if isinstance(raw, str) else raw
+            if not isinstance(analysis, dict):
+                continue
+            ts = _f(fields.get("timestamp"))
+            def find(key):
+                for bucket in ("BULLISH", "BEARISH", "NEUTRAL"):
+                    b = analysis.get(bucket)
+                    if isinstance(b, dict) and key in b:
+                        return b[key]
+                return None
+            pcr = find("PCR_FLOW")
+            if pcr is not None:
+                if isinstance(pcr, dict):
+                    oi, vol = _f(pcr.get("oi_pcr")), _f(pcr.get("vol_pcr"))
+                elif isinstance(pcr, list) and len(pcr) >= 2:
+                    oi, vol = _f(pcr[0]), _f(pcr[1])
+                else:
+                    oi = vol = None
+                if oi is not None and vol is not None:
+                    out[sym]["pcr_flow_div"] = round(vol - oi, 4)
+            ob = find("OB_PRESSURE")
+            if ob is not None:
+                if isinstance(ob, dict):
+                    v = _f(ob.get("obi_l5"))
+                elif isinstance(ob, list) and len(ob) >= 2:
+                    v = _f(ob[1])
+                else:
+                    v = None
+                if v is not None:
+                    out[sym]["ob_pressure_30s"] = round(v, 4)
+            coc = find("FUTURE_COST_OF_CARRY")
+            if coc is not None:
+                if isinstance(coc, dict):
+                    v = _f(coc.get("basis_pct"))
+                elif isinstance(coc, list) and len(coc) >= 2:
+                    v = _f(coc[1])
+                else:
+                    v = None
+                if v is not None:
+                    out[sym]["basis_pct"] = round(v, 4)
+            if ts is not None:
+                latest_ts[sym] = max(latest_ts.get(sym, 0.0), ts)
+        except Exception as exc:
+            logger.debug("[ui-read] block3 analysis row skipped: %s", exc)
+            continue
+    for sym in out:
+        try:
+            agg = redis.hgetall(f"data:options_agg:{sym}") or {}
+        except Exception:
+            agg = {}
+        out[sym]["i15_pass"] = _i15_for_symbol(redis, sym, agg, now)
+        ts = latest_ts.get(sym)
+        if ts is None:
+            ts_val = _f(agg.get("last_updated"))
+            ts = ts_val if ts_val is not None else None
+        if ts is not None:
+            out[sym]["age_sec"] = round(max(0.0, now.timestamp() - ts), 1)
+    return out
+
+
+def get_cockpit(redis, settings: Settings, now: datetime | None = None) -> dict:
+    now = _now(now)
+
+    def _load():
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "asof_ist": now.isoformat(timespec="seconds"),
+            "phase": session_state(now)["phase"],
+            "macro4": _macro4(redis, settings, now),
+            "preopen_gap": _preopen_gap(redis),
+            "participant_oi_extreme": _participant_oi_extreme(settings),
+            "block3_live": _analysis_block3(redis, now),
+            "event_today": _event_today(settings, now),
+        }
+    return _ttl_cached("cockpit", settings, now, 10.0, _load)

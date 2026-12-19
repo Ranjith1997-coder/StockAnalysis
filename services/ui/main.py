@@ -59,6 +59,7 @@ from lib.alerts import (
 from services.ui.read_models import (
     build_snapshot,
     get_alert_stock,
+    get_cockpit,
     get_alerts_activity,
     get_alerts_grouped,
     get_alerts_session,
@@ -76,8 +77,10 @@ from services.ui.read_models import (
     get_market_snapshot,
     get_live_global,
     get_market_intraday,
+    get_ops_health,
     get_ops_state,
     get_overview,
+    get_research_governance,
     get_pulse_day,
     get_pulse_latest,
     get_pulse_snapshot,
@@ -574,6 +577,14 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
     async def research_shadow(request: Request, session: Session = Depends(current_session)):
         return await _read(get_shadow_state, _settings(request))
 
+    @app.get("/api/v1/research/governance")
+    async def research_governance(request: Request, session: Session = Depends(current_session)):
+        return await _read(get_research_governance, _settings(request))
+
+    @app.get("/api/v1/cockpit")
+    async def cockpit(request: Request, session: Session = Depends(current_session)):
+        return await _read(get_cockpit, _redis(request), _settings(request))
+
     @app.get("/api/v1/research/lab")
     async def research_lab(request: Request, session: Session = Depends(current_session)):
         return await _read(get_lab_runs, _settings(request))
@@ -853,6 +864,10 @@ def create_app(settings: Settings | None = None, redis=None) -> FastAPI:
     @app.get("/api/v1/ops/state")
     async def ops_state(request: Request, session: Session = Depends(current_session)):
         return await _read(get_ops_state, _settings(request))
+
+    @app.get("/api/v1/ops/health")
+    async def ops_health(request: Request, session: Session = Depends(current_session)):
+        return await _read(get_ops_health, _redis(request), _settings(request))
 
     @app.get("/api/v1/logs/{unit}")
     async def logs(unit: str, request: Request, lines: int = Query(200, ge=10, le=500),
