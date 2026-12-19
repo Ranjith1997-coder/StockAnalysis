@@ -1,0 +1,15 @@
+# CAS/session overrides (point-in-time; owner-controlled via change/audit).
+# Copy to data/market/session_overrides.yaml to activate. Empty days = default schedule.
+version: 1
+days: {}
+# Example entries:
+#   "2026-12-25":
+#     closed: true
+#     reason: "Christmas (NSE holiday)"
+#   "2027-01-26":
+#     cas: false
+#     cash_cas_end: "15:30"
+#     fno_close: "15:30"
+#     expiry_close: "15:30"
+#     index_close_publish_after: "15:35"
+#     reason: "Special session override — verify circular"

@@ -82,3 +82,28 @@ def test_historical_baseline_contracts_unchanged(monkeypatch):
     monkeypatch.setenv("CAS_SESSION_ENABLED", "true")
     s = rm.session_state(_dt(15, 35, day=4))
     assert s["phase"] == "post_close" and s["session_phase"] == "POST_CLOSE"
+
+
+def test_ops_completeness_uses_cas_and_expected_chain_snapshots(tmp_path, monkeypatch):
+    monkeypatch.delenv("BACKUP_TARGET", raising=False)
+    settings = Settings(data_dir=tmp_path / "data", static_dir=tmp_path / "static",
+                        password_hash="x", session_secret="y")
+    today = datetime.now(IST).date().isoformat()
+    folder = settings.data_dir / "options_history" / "eod" / today
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text(__import__("json").dumps({
+        "files": 10, "rows": {}, "snapshots_taken": 748, "expected_snapshots_base": 748,
+        "expected_snapshots_ext": 30, "expected_chain_snapshots": 778,
+        "cas_snapshots_taken": 30, "cas_ticks_observed": 90,
+    }))
+    monkeypatch.setattr(rm, "get_ops_state", lambda s, now=None: {
+        "capture": {"present": True, "snapshots_taken": 748, "cas_snapshots_taken": 30,
+                    "expected_chain_snapshots": 778, "expected_snapshots": 778},
+        "archive": {}, "shadow": {}, "timers": {"items": [], "error": None},
+    })
+    monkeypatch.setattr(rm, "_host_health", lambda s: {})
+    monkeypatch.setattr(rm, "_services", lambda r, n: [])
+    out = rm.get_ops_health(FakeRedis(), settings, now=datetime.now(IST))
+    assert out["capture_today"]["completeness_pct"] == 100.0
+    assert out["capture_today"]["snapshots_taken"] == 748.0
+    assert out["capture_today"]["cas_snapshots_taken"] == 30.0

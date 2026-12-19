@@ -659,8 +659,13 @@ def get_ops_state(settings: Settings, now: datetime | None = None) -> dict:
                 "files": manifest.get("files"),
                 "chain_keys": sum(1 for k in rows if str(k).startswith("chain:")),
                 "snapshots_taken": manifest.get("snapshots_taken"),
+                "cas_snapshots_taken": manifest.get("cas_snapshots_taken"),
+                "cas_ticks_observed": manifest.get("cas_ticks_observed"),
+                "expected_snapshots_base": manifest.get("expected_snapshots_base"),
+                "expected_snapshots_ext": manifest.get("expected_snapshots_ext"),
                 "expected_snapshots": (manifest.get("expected_snapshots")
                                        or manifest.get("expected_chain_snapshots")),
+                "expected_chain_snapshots": manifest.get("expected_chain_snapshots"),
             })
         except (OSError, ValueError) as exc:
             logger.warning("[ui-read] capture manifest unreadable: %s", exc)
@@ -1898,9 +1903,11 @@ def get_ops_health(redis, settings: Settings, now: datetime | None = None) -> di
         cap_old = ops.get("capture") or {}
         manifest_path = Path(settings.data_dir) / "options_history" / "eod" / today / "manifest.json"
         completeness = None
-        taken, expected = _f(cap_old.get("snapshots_taken")), _f(cap_old.get("expected_snapshots"))
+        taken = _f(cap_old.get("snapshots_taken"))
+        cas_taken = _f(cap_old.get("cas_snapshots_taken")) or 0.0
+        expected = _f(cap_old.get("expected_chain_snapshots")) or _f(cap_old.get("expected_snapshots"))
         if taken is not None and expected:
-            completeness = round(taken / expected * 100.0, 1)
+            completeness = round((taken + cas_taken) / expected * 100.0, 1)
         health_row = None
         hpath = Path(settings.data_dir) / "shadow" / "s_a_session_health.parquet"
         if hpath.exists():
@@ -1928,6 +1935,9 @@ def get_ops_health(redis, settings: Settings, now: datetime | None = None) -> di
                 "completeness_pct": completeness,
                 "max_gap_sec": max_gap,
                 "ws_reconnects": None,
+                "snapshots_taken": taken,
+                "cas_snapshots_taken": cas_taken,
+                "expected_chain_snapshots": expected,
                 "manifest_path": str(manifest_path) if manifest_path.exists() else None,
             },
             "backups": {
