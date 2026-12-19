@@ -21,6 +21,7 @@ from datetime import datetime, time as dtime
 import common.constants as constant
 from lib.logging_util import get_logger
 logger = get_logger("volatility-engine")
+from lib.market.session import get_schedule, is_active_phase
 from lib.notification.Notification import TELEGRAM_NOTIFICATIONS
 from services.common.redis_proxy import RedisProxy
 from services.common.version import BUILD_LABEL, GIT_COMMIT, GIT_DIRTY
@@ -82,7 +83,8 @@ def signal_handler(signum, frame):
 
 
 def is_market_hours(now: datetime) -> bool:
-    return MARKET_OPEN <= now.time() <= MARKET_CLOSE
+    sched = get_schedule(now)
+    return bool(sched.is_trading_day and is_active_phase(sched.phase))
 
 
 def evaluate_symbol(symbol: str, model, redis, now: datetime) -> tuple[list, float | None]:

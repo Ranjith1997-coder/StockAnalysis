@@ -40,9 +40,9 @@ from datetime import time as _time
 from common.helperFunctions import (
     get_macro_objects_from_json,
     get_stock_objects_from_json,
-    isNowInTimePeriod,
 )
 from common.market_calendar import is_trading_day
+from lib.market.session import SessionPhase, get_schedule, is_active_phase
 from services.common.redis_proxy import RedisProxy
 from services.data_gateway.yfinance_fetcher import (
     fetch_initial_daily_data, fetch_cycle_data, refresh_prev_day_ohlcv,
@@ -143,6 +143,24 @@ FetchDecision = tuple[str, str]
 #   mode:   "intraday" | "positional" | ""
 
 
+def _determine_fetch_action_at(is_prod: bool, now_dt: datetime.datetime) -> FetchDecision:
+    if not is_prod:
+        return "fetch", "intraday"
+    if not is_trading_day():
+        return "idle", ""
+    sched = get_schedule(now_dt, trading_day=True)
+    if sched.phase is SessionPhase.UNKNOWN:
+        return "idle", ""
+    if sched.phase is SessionPhase.PRE_OPEN:
+        return "sleep_until_open", ""
+    if sched.is_trading_day and is_active_phase(sched.phase):
+        return "fetch", "intraday"
+    now = now_dt.time()
+    if POSITIONAL_FETCH_START <= now <= POSITIONAL_FETCH_END:
+        return "fetch", "positional"
+    return "idle", ""
+
+
 def _determine_fetch_action(is_prod: bool) -> FetchDecision:
     """
     Determine whether the data-gateway should fetch data this cycle.
@@ -154,24 +172,7 @@ def _determine_fetch_action(is_prod: bool) -> FetchDecision:
             "sleep_until_open", ""     → sleep until market opens at 9:15
             "idle", ""                 → idle (weekend, holiday, or past 19:30)
     """
-    if not is_prod:
-        return "fetch", "intraday"
-
-    if not is_trading_day():
-        return "idle", ""
-
-    now = datetime.datetime.now().time()
-
-    if now < MARKET_OPEN:
-        return "sleep_until_open", ""
-
-    if isNowInTimePeriod(MARKET_OPEN, MARKET_CLOSE, now):
-        return "fetch", "intraday"
-
-    if POSITIONAL_FETCH_START <= now <= POSITIONAL_FETCH_END:
-        return "fetch", "positional"
-
-    return "idle", ""
+    return _determine_fetch_action_at(is_prod, datetime.datetime.now())
 
 
 def _update_beat(redis, cycle_count: int, status: str, ttl: int = 120, **extra):

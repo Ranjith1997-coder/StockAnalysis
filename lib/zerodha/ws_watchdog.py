@@ -13,6 +13,7 @@ from datetime import datetime, time as dtime
 from zoneinfo import ZoneInfo
 
 from lib.logging_util import get_logger
+from lib.market.session import SessionPhase, get_schedule
 
 logger = get_logger("zerodha.watchdog")
 
@@ -87,6 +88,7 @@ class WatchdogConfig:
 class SessionState:
     is_open: bool
     reason: str
+    cas_window: bool = False
 
 
 def session_state(
@@ -97,14 +99,28 @@ def session_state(
     local = now_ist if now_ist.tzinfo else now_ist.replace(tzinfo=IST)
     local = local.astimezone(IST)
     clock = local.time()
+    sched = get_schedule(local, trading_day=is_trading_day)
+    if sched.phase is SessionPhase.UNKNOWN:
+        return SessionState(False, "unknown")
+    if sched.phase in (SessionPhase.CAS_REFERENCE, SessionPhase.CAS_ENTRY,
+                       SessionPhase.CAS_MATCH, SessionPhase.FNO_EXTENDED):
+        return SessionState(True, "cas_window", cas_window=True)
     if clock < MARKET_OPEN:
         return SessionState(False, "pre_open")
-    if clock >= MARKET_CLOSE:
+    if sched.phase is SessionPhase.POST_CLOSE:
         return SessionState(False, "after_close")
-    opened_at = local.replace(hour=9, minute=15, second=0, microsecond=0)
-    if (local - opened_at).total_seconds() < config.opening_grace_s:
-        return SessionState(False, "opening_grace")
-    return SessionState(True, "open")
+    if sched.phase is SessionPhase.CLOSED:
+        return SessionState(False, "holiday")
+    if sched.phase is SessionPhase.OPEN:
+        if clock >= MARKET_CLOSE and sched.regime == "PRE_CAS_2026_12_07":
+            return SessionState(False, "after_close")
+        if clock < MARKET_OPEN:
+            return SessionState(False, "pre_open")
+        opened_at = local.replace(hour=9, minute=15, second=0, microsecond=0)
+        if (local - opened_at).total_seconds() < config.opening_grace_s:
+            return SessionState(False, "opening_grace")
+        return SessionState(True, "open")
+    return SessionState(False, "after_close")
 
 
 @dataclass(frozen=True)
@@ -188,6 +204,7 @@ class WatchdogPolicy:
             return Decision(state="disabled", reason="disabled")
 
         session = session_state(health.now_ist, health.is_trading_day, config)
+        cas_observe_only = bool(session.cas_window and config.mode == "enforce")
         if not session.is_open:
             if self.state != "closed":
                 self._reset_episode()
@@ -211,6 +228,9 @@ class WatchdogPolicy:
                 not health.ws2.expected or health.ws2.connected
             )
             if both_up and health.processor_dead_s >= config.processor_dead_grace_s:
+                if cas_observe_only:
+                    self.state = "would_reconnect"
+                    return Decision("observe", "processor_dead", (), "would_reconnect")
                 if health.now_mono < self._processor_next_allowed:
                     self.state = "reconnecting"
                     return Decision(state="reconnecting", reason="processor_backoff")
@@ -267,6 +287,14 @@ class WatchdogPolicy:
             else "reconnect_ws2"
         )
         reason = "both_stall" if len(stale) == 2 else f"{sockets[0]}_stall"
+
+        if cas_observe_only:
+            if not self._observe_sent:
+                self._observe_sent = True
+                self.state = "would_reconnect"
+                return Decision("observe", reason, sockets, "would_reconnect")
+            self.state = "would_reconnect"
+            return Decision(state="would_reconnect", reason=reason, sockets=sockets)
 
         if self._degraded_until:
             if health.now_mono < self._degraded_until:

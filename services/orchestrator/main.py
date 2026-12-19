@@ -17,6 +17,7 @@ from common.market_calendar import is_trading_day
 from enum import Enum
 from time import sleep
 from lib.logging_util import get_logger
+from lib.market.session import SessionPhase, get_schedule, is_active_phase
 logger = get_logger("orchestrator")
 from typing import List, Tuple, Optional
 from dotenv import load_dotenv
@@ -38,6 +39,30 @@ from services.common.stock_loader import (
 )
 from services.common.metrics import incr_stock, incr_system, set_system, incr_daily
 from services.common.cycle_subscriber import CycleSubscriber
+
+
+def _session_schedule(now=None):
+    try:
+        return get_schedule(now or datetime.now())
+    except Exception as exc:
+        logger.error("[session] schedule unavailable — fail-closed: %s", exc)
+        return None
+
+
+def _intraday_session_active(now=None) -> bool:
+    sched = _session_schedule(now)
+    if sched is None or sched.phase is SessionPhase.UNKNOWN:
+        return False
+    return bool(sched.is_trading_day and is_active_phase(sched.phase))
+
+
+def _pre_or_intraday_window(now=None) -> bool:
+    sched = _session_schedule(now)
+    if sched is None or sched.phase is SessionPhase.UNKNOWN:
+        return False
+    return bool(sched.is_trading_day and (
+        sched.phase is SessionPhase.PRE_OPEN or is_active_phase(sched.phase)
+    ))
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -125,8 +150,8 @@ def check_data_freshness(stock, stale_threshold_sec=120):
     """
     now = datetime.now()
 
-    # Gate 1: only during market hours
-    if not isNowInTimePeriod(time(9, 15), time(15, 30), now.time()):
+    # Gate 1: only during active session (OPEN + CAS/FNO extended)
+    if not _intraday_session_active(now):
         return True
 
     # Gate 2: only on trading days
@@ -1542,7 +1567,7 @@ def intraday_analysis(loop = True, loop_wait_time = 30, max_cycles = 0):
                  title="Intraday analysis started",
                  meta={"phase": "intraday_start"})
 
-    is_in_time_period = isNowInTimePeriod(time(9,15), time(15,30), datetime.now().time())
+    is_in_time_period = _intraday_session_active()
     cycle = 0
 
     while(is_in_time_period or not PRODUCTION):
@@ -1599,7 +1624,7 @@ def intraday_analysis(loop = True, loop_wait_time = 30, max_cycles = 0):
             logger.info("sleeping for {} sec".format(sleeptime))
             sleep(sleeptime)
 
-            is_in_time_period = isNowInTimePeriod(time(9,15), time(15,30), datetime.now().time())
+            is_in_time_period = _intraday_session_active()
         else:
             if not loop:
                 break
@@ -1839,7 +1864,7 @@ def init():
         ENABLE_INTELLIGENCE = False
 
     if PRODUCTION:
-        if datetime.now().time() < time(9,15) or isNowInTimePeriod(time(9,15), time(15,30), datetime.now().time()):
+        if _pre_or_intraday_window():
             shared.app_ctx.mode = shared.Mode.INTRADAY
         else:
             shared.app_ctx.mode = shared.Mode.POSITIONAL
@@ -2042,15 +2067,17 @@ def _run_daily_loop():
                     _sleep_until_midnight()
                     continue
 
-            # ── Determine current phase based on time-of-day ──
-            hour_min = now.hour * 60 + now.minute  # minutes since midnight
-
-            # Pre-market window: 9:00–9:15 (540–555)
-            # Intraday window:   9:15–15:30 (555–930)
-            # Positional window: 20:00–23:59 (1200–1439)
-
-            run_pre_market = hour_min < 555   # before 9:15
-            run_intraday = hour_min < 930     # before 15:30
+            # ── Determine current session phase from SSOT schedule ──
+            sched = _session_schedule(now)
+            if sched is None or sched.phase is SessionPhase.UNKNOWN:
+                logger.error("[session] UNKNOWN/malformed schedule — treating intraday as closed (fail-closed)")
+                run_pre_market = False
+                run_intraday = False
+            else:
+                run_pre_market = bool(sched.is_trading_day and sched.phase is SessionPhase.PRE_OPEN)
+                run_intraday = bool(sched.is_trading_day and (
+                    sched.phase is SessionPhase.PRE_OPEN or is_active_phase(sched.phase)
+                ))
 
             # ── Pre-market phase (only if before 9:15) ──
             if run_pre_market:
@@ -2084,7 +2111,7 @@ def _run_daily_loop():
                 logger.info("=== Skipping pre-market (past 9:15, service restarted mid-day) ===")
                 TELEGRAM_NOTIFICATIONS.is_intraday = run_intraday
 
-            # ── Intraday phase (only if before 15:30) ──
+            # ── Intraday phase (PRE_OPEN wait / OPEN through CAS & FNO_EXTENDED) ──
             if run_intraday:
                 _wait_until(9, 15)
                 logger.info("=== Intraday phase ===")
@@ -2094,7 +2121,7 @@ def _run_daily_loop():
                 )
                 logger.info("=== Intraday complete. Waiting for 8 PM positional analysis ===")
             else:
-                logger.info("=== Skipping intraday (past 15:30, service restarted after market close) ===")
+                logger.info("=== Skipping intraday (session closed or schedule UNKNOWN) ===")
 
             # ── Wait for positional (15:30 - 20:00) ──
             _wait_until(18, 50)

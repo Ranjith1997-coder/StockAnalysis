@@ -13,6 +13,7 @@ from telegram.ext import ContextTypes
 
 import common.shared as shared
 from lib.logging_util import get_logger
+from lib.market.session import SessionPhase, get_schedule
 logger = get_logger("notification")
 from ._guard import guard, debug_chat_only
 
@@ -26,18 +27,27 @@ _MARKET_OPEN_IST = (9 * 60 + 15)   # 09:15 in minutes since midnight
 _MARKET_CLOSE_IST = (15 * 60 + 30) # 15:30
 
 
-def _is_market_hours() -> bool:
-    """Return True if current IST time is within market hours."""
+def _now_ist():
     try:
         import pytz
-        ist = pytz.timezone("Asia/Kolkata")
-        now_ist = datetime.now(tz=ist)
+        return datetime.now(tz=pytz.timezone("Asia/Kolkata"))
     except ImportError:
-        # Fallback: assume UTC+5:30
         from datetime import timedelta
-        now_ist = datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
-    minutes = now_ist.hour * 60 + now_ist.minute
-    return _MARKET_OPEN_IST <= minutes <= _MARKET_CLOSE_IST
+        return datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)
+
+
+def _session_phase_label() -> str:
+    sched = get_schedule(_now_ist())
+    return sched.phase.value
+
+
+def _is_market_hours() -> bool:
+    """Return True if current IST session is active (including CAS/FNO extended)."""
+    sched = get_schedule(_now_ist())
+    return bool(sched.is_trading_day and sched.phase in {
+        SessionPhase.OPEN, SessionPhase.CAS_REFERENCE, SessionPhase.CAS_ENTRY,
+        SessionPhase.CAS_MATCH, SessionPhase.FNO_EXTENDED,
+    })
 
 
 def _feed_health_lines() -> list[str]:
@@ -261,6 +271,7 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         "",
         f"⏰ Time: <code>{now_str}</code>  |  📅 Trading Day: <b>{trading_str}</b>",
         f"📡 Mode: <b>{mode_str}</b>  |  🏭 Production: {prod_icon}",
+        f"🕒 Session: <b>{_session_phase_label()}</b>",
         "",
         f"{ws_icon} <b>WebSocket</b>: {'Connected' if ws_connected else 'Disconnected'}",
         f"   📈 Equity: <b>{stocks}</b>  |  🏦 Indices: <b>{indices}</b>",

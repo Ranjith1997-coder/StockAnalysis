@@ -50,6 +50,25 @@ class SessionPhase(str, Enum):
     UNKNOWN = "UNKNOWN"
 
 
+ACTIVE_PHASES = frozenset({
+    SessionPhase.OPEN, SessionPhase.CAS_REFERENCE, SessionPhase.CAS_ENTRY,
+    SessionPhase.CAS_MATCH, SessionPhase.FNO_EXTENDED,
+})
+CAS_WINDOW_PHASES = frozenset({
+    SessionPhase.CAS_REFERENCE, SessionPhase.CAS_ENTRY,
+    SessionPhase.CAS_MATCH, SessionPhase.FNO_EXTENDED,
+})
+
+
+def is_active_phase(value) -> bool:
+    if isinstance(value, SessionPhase):
+        return value in ACTIVE_PHASES
+    try:
+        return SessionPhase(str(value)) in ACTIVE_PHASES
+    except ValueError:
+        return False
+
+
 @dataclass(frozen=True)
 class SessionSchedule:
     trade_date: str | None
