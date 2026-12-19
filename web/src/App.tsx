@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, isValidElement, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createChart, LineSeries } from 'lightweight-charts'
 import * as echarts from 'echarts'
 import { api, ApiError, epochToIso, fetchCockpit, fetchOpsHealth, fetchResearchGovernance, fetchUpcomingEvents, fmtAge, fmtDateIst, fmtInr, fmtIst, fmtNum, fmtTimeIst, istDay, type GlobalHealth, type Session } from './api'
@@ -53,6 +53,20 @@ const LOG_UNITS = [
   'stockanalysis-signal-intelligence',
   'stockanalysis-ui',
 ]
+
+function logUnitForService(name: string): string {
+  const base = String(name || '').split(':')[0]
+  const map: Record<string, string> = {
+    'market-data': 'stockanalysis-market-data',
+    'paper-trading': 'stockanalysis-paper-trading',
+    'analysis-engine': 'stockanalysis-analysis-engine',
+    'volatility-engine': 'stockanalysis-volatility-engine',
+    'data-gateway': 'stockanalysis-data-gateway',
+    'signal-intelligence': 'stockanalysis-signal-intelligence',
+    'ui': 'stockanalysis-ui',
+  }
+  return map[base] ?? 'stockanalysis-ui'
+}
 
 function todayIst(): string {
   return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
@@ -381,7 +395,7 @@ function TopBar({ session, snapshot, connected, tab, setTab, onLogout, onAuthFai
                 {idx.change_pct !== null && idx.change_pct !== undefined ? `${idx.change_pct >= 0 ? '+' : ''}${fmtNum(idx.change_pct, 2)}%` : ''}
               </span>
               <span className="text-[11px] text-slate-500">{shortExpiry(idx.expiry)}</span>
-              <span className={`h-1.5 w-1.5 rounded-full ${dqDot(String(idx.dq))}`} title={`Data quality: ${String(idx.dq)}`} />
+              <span className={`h-1.5 w-1.5 rounded-full ${overview?.session?.phase === 'open' ? dqDot(String(idx.dq)) : 'bg-slate-600'}`} title={overview?.session?.phase === 'open' ? `Data quality: ${String(idx.dq)}` : 'Market closed · final session data'} />
             </button>
           ))}
         </div>
@@ -574,9 +588,8 @@ function OverviewPage({ snapshot, onOpenMarket }: {
         {(o.indices ?? []).length === 0 && <div className="text-sm text-slate-500">No index data.</div>}
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {(o.indices ?? []).map((idx: Json) => {
-            const p = current ? ((current.indices as Json[] | undefined) ?? []).find((x: Json) => x.symbol === idx.symbol) : null
-            const ltp = p?.ltp ?? idx.spot
-            const chg = p?.chg_pct ?? idx.change_pct
+            const ltp = idx.spot
+            const chg = idx.change_pct
             const series = indexSeries(String(idx.symbol))
             const chgNum = chg === null || chg === undefined ? null : Number(chg)
             return (
@@ -584,10 +597,12 @@ function OverviewPage({ snapshot, onOpenMarket }: {
                 className="rounded border border-slate-800 bg-slate-950/50 p-3 text-left hover:border-slate-600">
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-semibold text-slate-100">{String(idx.symbol)}</span>
-                  <Pill className={dqTone(String(idx.dq))}>{String(idx.dq)}</Pill>
+                  {o.session?.phase === 'open'
+                    ? <Pill className={dqTone(String(idx.dq))}>{String(idx.dq)}</Pill>
+                    : <Pill className="bg-slate-600/20 text-slate-300 ring-slate-600/40">FINAL</Pill>}
                 </div>
                 <div className="mt-1 flex items-baseline gap-2">
-                  <span className="text-xl font-semibold">{fmtNum(ltp, 2)}</span>
+                  <span className="text-xl font-semibold">{fmtSpot(ltp)}</span>
                   {chgNum !== null && (
                     <span className={chgNum >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                       {chgNum >= 0 ? '+' : ''}{fmtNum(chgNum, 2)}%
@@ -596,7 +611,7 @@ function OverviewPage({ snapshot, onOpenMarket }: {
                 </div>
                 {series.length > 1 && <div className="mt-1"><Sparkline points={series} /></div>}
                 <div className="mt-1 text-[11px] text-slate-500">
-                  exp {String(idx.expiry || '—')} · DTE {idx.dte_business ?? '—'} · IV {fmtNum(idx.atm_iv, 1)} · agg {fmtAge(idx.agg_age_s)}
+                  exp {String(idx.expiry || '—')} · DTE {idx.dte_business ?? '—'} · IV {fmtNum(idx.atm_iv, 1)}{o.session?.phase === 'open' ? ` · agg ${fmtAge(idx.agg_age_s)}` : ' · final'}
                 </div>
               </button>
             )
@@ -685,24 +700,26 @@ function OverviewPage({ snapshot, onOpenMarket }: {
                 const mpDev = maxPain && spot ? ((spot - maxPain) / maxPain) * 100 : null
                 return (
                   <button key={symbol} onClick={() => onOpenMarket(symbol)}
-                    className="rounded border border-slate-800 bg-slate-950/40 p-3 text-left hover:border-slate-600">
+                    className="rounded border border-slate-800/50 bg-slate-900/50 p-3 text-left hover:border-slate-600">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-baseline gap-2">
                         <span className="text-base font-semibold text-slate-100">{symbol}</span>
-                        <span className="font-mono text-sm text-slate-200">{fmtNum(spot, 2)}</span>
+                        <span className="font-mono text-sm text-slate-200">{fmtSpot(spot)}</span>
                         {chg !== null && (
                           <span className={`text-xs font-mono ${chg >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                             {chg >= 0 ? '+' : ''}{fmtNum(chg, 2)}%
                           </span>
                         )}
                       </div>
-                      <Pill className={dqTone(String(idx.dq))}>{String(idx.dq)}</Pill>
+                      {o.session?.phase === 'open'
+                        ? <Pill className={dqTone(String(idx.dq))}>{String(idx.dq)}</Pill>
+                        : <Pill className="bg-slate-600/20 text-slate-300 ring-slate-600/40">FINAL</Pill>}
                     </div>
                     <div className="mt-1 flex flex-wrap gap-x-2 text-[11px] text-slate-500">
                       <span>exp {String(idx.expiry || '—')}</span>
                       <span>· DTE {idx.dte_business ?? '—'}</span>
                       <span>· ATM {fmtNum(idx.atm_strike, 0)}</span>
-                      <span>· agg {fmtAge(idx.agg_age_s as number | null)}</span>
+                      <span>· {o.session?.phase === 'open' ? `agg ${fmtAge(idx.agg_age_s as number | null)}` : 'final data'}</span>
                     </div>
                     <div className="mt-2 grid grid-cols-2 gap-2">
                       <CockpitMetric label="ATM IV" value={atmIv !== null ? `${fmtNum(atmIv, 1)}%` : '—'}
@@ -1028,8 +1045,16 @@ function PositionsPage({ snapshot, session, onAuthFail }: {
       {positions.map((p: Json) => (
         <Card key={p.position_id} title={`${p.symbol} · ${p.strategy} · exp ${p.expiry}`}
           right={<div className="flex items-center gap-3">
-            <span className="text-xs text-slate-400">
-              R {fmtNum(p.r_multiple, 2)} · risk unit {fmtInr(p.risk_unit)} · max loss/lot {fmtInr(p.max_loss_per_lot)} · mark {p.mark_policy || '—'}
+            <div className="text-right">
+              <div className={`font-mono text-base font-semibold ${Number(p.unrealized_est ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {fmtInr(p.unrealized_est, 2)}
+              </div>
+              <div className="text-[10px] uppercase tracking-wide text-slate-500">
+                est. unrealized · credit {fmtInr(p.entry_credit, 2)} · R {fmtNum(p.r_multiple, 2)}
+              </div>
+            </div>
+            <span className="hidden text-[11px] text-slate-500 lg:inline">
+              risk unit {fmtInr(p.risk_unit)} · max loss/lot {fmtInr(p.max_loss_per_lot)} · mark {p.mark_policy || '—'}
             </span>
             <button disabled={busy !== null} onClick={() => void closeOne(String(p.position_id))}
               className="rounded border border-slate-600 px-2 py-1 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-40">
@@ -1041,28 +1066,33 @@ function PositionsPage({ snapshot, session, onAuthFail }: {
               Chain expiry {p.chain_expiry || 'missing'} does not match position expiry {p.expiry}
             </div>
           )}
+          {((p.legs ?? []) as Json[]).some((l: Json) => !l.live_found) && (
+            <div className="mb-2 rounded border border-amber-600/60 bg-amber-950/30 px-2 py-1 text-xs text-amber-200">
+              {((p.legs ?? []) as Json[]).filter((l: Json) => !l.live_found).length} leg quote live-missing — marks may be stale; verify before closing.
+            </div>
+          )}
           <table className="w-full text-sm">
             <thead className="text-left text-xs uppercase text-slate-500">
-              <tr><th className="py-1">Strike</th><th>Side</th><th>Lots</th><th>Entry</th><th>Mark</th><th>Source</th><th>Bid / Ask</th><th>Age</th><th>Live</th></tr>
+              <tr><th className="py-1">Strike</th><th>Side</th><th className="text-right">Lots</th><th className="text-right">Entry</th><th className="text-right">Mark</th><th>Source</th><th className="text-right">Bid / Ask</th><th className="text-right">Age</th><th>Live</th></tr>
             </thead>
             <tbody>
               {(p.legs ?? []).map((leg: Json, i: number) => (
                 <tr key={i} className="border-t border-slate-800/60">
                   <td className="py-1 font-medium">{leg.strike} {leg.option_type}</td>
-                  <td>{leg.side}</td><td>{leg.lots}</td>
-                  <td>{fmtNum(leg.entry_premium, 2)}</td><td>{fmtNum(leg.current_premium, 2)}</td>
-                  <td>{leg.current_source || '—'}</td>
-                  <td>{fmtNum(leg.bid, 2)} / {fmtNum(leg.ask, 2)}</td>
-                  <td>{fmtAge(leg.quote_age_s)}</td>
-                  <td>{leg.live_found ? 'yes' : <span className="text-amber-400">no</span>}</td>
+                  <td><Pill className={leg.side === 'SELL' ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30' : 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'}>{leg.side}</Pill></td>
+                  <td className="text-right font-mono">{leg.lots}</td>
+                  <td className="text-right font-mono">{fmtNum(leg.entry_premium, 2)}</td>
+                  <td className="text-right font-mono">{fmtNum(leg.current_premium, 2)}</td>
+                  <td className="text-xs text-slate-400">{leg.current_source || '—'}</td>
+                  <td className="text-right font-mono text-xs">{fmtNum(leg.bid, 2)} / {fmtNum(leg.ask, 2)}</td>
+                  <td className="text-right text-xs">{fmtAge(leg.quote_age_s)}</td>
+                  <td>{leg.live_found ? <span className="text-emerald-400">yes</span> : <Pill className="bg-amber-500/15 text-amber-300 ring-amber-500/30">NO</Pill>}</td>
                 </tr>
               ))}
             </tbody>
           </table>
           <div className="mt-2 flex flex-wrap gap-4 text-xs text-slate-400">
             <span>Entry {fmtIst(epochToIso(p.entry_timestamp))}</span>
-            <span>Entry credit {fmtInr(p.entry_credit, 2)}</span>
-            <span>Est. unrealized <span className={(p.unrealized_est ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(p.unrealized_est, 2)}</span></span>
             <span>Trigger {p.trigger_reason || '—'} (streak {p.trigger_streak ?? 0})</span>
             <span>Source {p.signal_source || '—'}</span>
             {p.risk_flag ? <span className="text-amber-300">flag: {p.risk_flag}</span> : null}
@@ -1186,7 +1216,7 @@ function KV({ label, value }: { label: string; value: any }) {
   return (
     <div>
       <div className="text-[10px] uppercase tracking-wide text-slate-500">{label}</div>
-      <div className="text-xs text-slate-200">{fmtValue(value)}</div>
+      <div className="text-xs text-slate-200">{isValidElement(value) ? value : fmtValue(value)}</div>
     </div>
   )
 }
@@ -1593,36 +1623,45 @@ function ConfigPage({ session, onAuthFail }: { session: Session; onAuthFail: () 
             <tr><th className="py-1">Key</th><th>Current</th><th>Range</th><th>New value</th><th></th></tr>
           </thead>
           <tbody>
-            {Object.entries(state.schema as Record<string, Json>).map(([key, meta]) => (
-              <tr key={key} className="border-t border-slate-800/60">
-                <td className="py-1 font-medium">{key}</td>
-                <td>{state.values?.[key] !== undefined ? String(state.values[key]) : <span className="text-slate-500">default</span>}</td>
-                <td className="text-xs text-slate-400">{meta.type} [{meta.min}, {meta.max}]</td>
-                <td>
-                  <input value={edits[key] ?? ''} onChange={(e) => setEdits((p) => ({ ...p, [key]: e.target.value }))}
-                    placeholder={state.values?.[key] !== undefined ? String(state.values[key]) : ''}
-                    className="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-1" />
-                </td>
-                <td>
-                  <button disabled={edits[key] === undefined || edits[key] === '' || !reason.trim()}
-                    onClick={() => void save(key)}
-                    className="rounded bg-sky-600 px-2 py-1 text-xs text-white hover:bg-sky-500 disabled:opacity-40">Apply</button>
-                </td>
-              </tr>
-            ))}
+            {Object.entries(state.schema as Record<string, Json>).map(([key, meta]) => {
+              const current = state.values?.[key] !== undefined ? String(state.values[key]) : ''
+              const editVal = edits[key]
+              const dirty = editVal !== undefined && editVal !== '' && editVal !== current
+              return (
+                <tr key={key} className={`border-t border-slate-800/60 ${dirty ? 'bg-amber-950/20' : ''}`}>
+                  <td className="py-1 font-medium">{key}</td>
+                  <td>{current !== '' ? current : <span className="text-slate-500">default</span>}</td>
+                  <td className="text-xs text-slate-400">{meta.type} [{meta.min}, {meta.max}]</td>
+                  <td>
+                    <input value={editVal ?? ''} onChange={(e) => setEdits((p) => ({ ...p, [key]: e.target.value }))}
+                      placeholder={current}
+                      className="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-1" />
+                  </td>
+                  <td>
+                    <button disabled={!dirty || !reason.trim()}
+                      title={!dirty ? 'No change from current' : !reason.trim() ? 'Reason required' : 'Apply change'}
+                      onClick={() => void save(key)}
+                      className={`rounded px-2 py-1 text-xs text-white ${!dirty || !reason.trim() ? 'cursor-not-allowed bg-slate-700 opacity-40' : 'bg-sky-600 hover:bg-sky-500'}`}>Apply</button>
+                  </td>
+                </tr>
+              )
+            })}
           </tbody>
         </table>
       </Card>
       <Card title="Phase 0 flags — read-only (systemd / .env)">
         <table className="w-full text-sm">
           <thead className="text-left text-xs uppercase text-slate-500">
-            <tr><th className="py-1">Flag</th><th>Env var</th><th>Default</th><th>Note</th></tr>
+            <tr><th className="py-1">Flag</th><th>Env var</th><th>Active</th><th>Note</th></tr>
           </thead>
           <tbody>
             {(state.flags ?? []).map((f: Json) => (
               <tr key={f.key} className="border-t border-slate-800/60">
                 <td className="py-1 font-medium">{f.key}</td><td className="text-slate-400">{f.env}</td>
-                <td>{f.default}</td><td className="text-slate-400">{f.note}</td>
+                <td className="font-mono">
+                  {String(f.active ?? f.default)}
+                  {f.overridden && <Pill className="ml-1 bg-amber-500/15 text-amber-300 ring-amber-500/30">OVERRIDDEN</Pill>}
+                </td><td className="text-slate-400">{f.note}</td>
               </tr>
             ))}
           </tbody>
@@ -1668,9 +1707,16 @@ function AuditPage({ onAuthFail }: { onAuthFail: () => void }) {
 }
 
 function LogsPage({ onAuthFail }: { onAuthFail: () => void }) {
-  const [unit, setUnit] = useState(LOG_UNITS[0])
+  const hashUnit = () => {
+    const q = new URLSearchParams((window.location.hash.split('?')[1] || ''))
+    const u = q.get('unit')
+    return u && LOG_UNITS.includes(u) ? u : LOG_UNITS[0]
+  }
+  const [unit, setUnit] = useState(hashUnit)
   const [lines, setLines] = useState(200)
   const [text, setText] = useState('')
+  const [filter, setFilter] = useState('')
+  const [errorsOnly, setErrorsOnly] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const load = useCallback(async () => {
     setError(null)
@@ -1683,19 +1729,44 @@ function LogsPage({ onAuthFail }: { onAuthFail: () => void }) {
     }
   }, [unit, lines, onAuthFail])
   useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    const sync = () => {
+      const next = hashUnit()
+      setUnit((cur) => (cur === next ? cur : next))
+    }
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [])
+  const allLines = text.split('\n')
+  const visibleLines = allLines.filter((ln) => {
+    if (errorsOnly && !/error|warn|critical|traceback|exception/i.test(ln)) return false
+    if (filter.trim() && !ln.toLowerCase().includes(filter.trim().toLowerCase())) return false
+    return true
+  })
+  const lineTone = (ln: string) => /CRITICAL|ERROR|Traceback|Exception/i.test(ln) ? 'text-rose-300'
+    : /WARN/i.test(ln) ? 'text-amber-300' : 'text-slate-300'
   return (
     <Card title="Service logs" right={
-      <div className="flex gap-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
         <select value={unit} onChange={(e) => setUnit(e.target.value)} className="rounded border border-slate-700 bg-slate-950 px-2 py-1">
           {LOG_UNITS.map((u) => <option key={u} value={u}>{u}</option>)}
         </select>
+        <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="grep / filter…"
+          className="w-36 rounded border border-slate-700 bg-slate-950 px-2 py-1" />
+        <label className="flex items-center gap-1 text-slate-400">
+          <input type="checkbox" checked={errorsOnly} onChange={(e) => setErrorsOnly(e.target.checked)} /> WARN/ERROR
+        </label>
         <input type="number" min={10} max={500} value={lines} onChange={(e) => setLines(Number(e.target.value))}
           className="w-20 rounded border border-slate-700 bg-slate-950 px-2 py-1" />
         <button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800">Reload</button>
+        <button onClick={() => { void navigator.clipboard?.writeText(visibleLines.join('\n')) }} className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800">Copy</button>
       </div>
     }>
       <ErrorBanner error={error} />
-      <pre className="max-h-[70vh] overflow-auto whitespace-pre-wrap rounded bg-slate-950 p-3 text-xs text-slate-300">{text}</pre>
+      <div className="mb-1 text-[11px] text-slate-500">Showing {visibleLines.length} / {allLines.length} lines</div>
+      <pre className="h-[calc(100vh-270px)] min-h-[360px] overflow-auto whitespace-pre-wrap rounded bg-slate-950 p-3 font-mono text-xs leading-relaxed">
+        {visibleLines.map((ln, i) => <div key={i} className={lineTone(ln)}>{ln || ' '}</div>)}
+      </pre>
     </Card>
   )
 }
@@ -1818,6 +1889,11 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
   const snap = data?.snapshot as Json | undefined
   const strikes = (data?.strikes as Json[] | undefined) ?? []
   const intradayPoints = (intraday?.points as Json[] | undefined) ?? []
+  const marketOpen = String(cockpit?.phase || '') === 'open'
+  const atmStrikeLabel = useMemo(() => {
+    const atmRow = strikes.find((x: Json) => x.is_atm)
+    return atmRow ? String(atmRow.strike) : undefined
+  }, [strikes])
   const visibleStrikes = useMemo(() => {
     if (strikes.length === 0) return []
     let idx = strikes.findIndex((s) => s.is_atm)
@@ -1833,10 +1909,11 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
     xAxis: { type: 'category', data: strikeLabels, axisLabel: { color: '#94a3b8', fontSize: 10 }, axisLine: { lineStyle: { color: '#334155' } } },
     yAxis: { type: 'value', name: 'IV %', nameTextStyle: { color: '#94a3b8' }, axisLabel: { color: '#94a3b8', fontSize: 10 }, splitLine: { lineStyle: { color: '#1e293b' } } },
     series: [
-      { name: 'CE IV', type: 'line', smooth: true, showSymbol: false, data: strikes.map((s) => (s.ce?.iv ?? null)), lineStyle: { color: '#34d399' }, itemStyle: { color: '#34d399' } },
+      { name: 'CE IV', type: 'line', smooth: true, showSymbol: false, data: strikes.map((s) => (s.ce?.iv ?? null)), lineStyle: { color: '#34d399' }, itemStyle: { color: '#34d399' },
+        markLine: atmStrikeLabel ? { symbol: 'none', silent: true, lineStyle: { color: '#38bdf8', type: 'dashed', width: 1 }, label: { formatter: 'ATM', color: '#7dd3fc', fontSize: 10 }, data: [{ xAxis: atmStrikeLabel }] } : undefined },
       { name: 'PE IV', type: 'line', smooth: true, showSymbol: false, data: strikes.map((s) => (s.pe?.iv ?? null)), lineStyle: { color: '#f87171' }, itemStyle: { color: '#f87171' } },
     ],
-  }), [strikes, strikeLabels])
+  }), [strikes, strikeLabels, atmStrikeLabel])
   const oiOption = useMemo(() => ({
     backgroundColor: 'transparent',
     tooltip: { trigger: 'axis' },
@@ -1845,7 +1922,8 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
     xAxis: { type: 'category', data: visibleStrikes.map((s) => String(s.strike)), axisLabel: { color: '#94a3b8', fontSize: 10 }, axisLine: { lineStyle: { color: '#334155' } } },
     yAxis: { type: 'value', axisLabel: { color: '#94a3b8', fontSize: 10, formatter: (v: number) => fmtCompact(v) }, splitLine: { lineStyle: { color: '#1e293b' } } },
     series: [
-      { name: 'CE OI', type: 'bar', stack: 'oi', data: visibleStrikes.map((s) => (s.ce?.oi ?? 0)), itemStyle: { color: '#10b981' } },
+      { name: 'CE OI', type: 'bar', stack: 'oi', data: visibleStrikes.map((s) => (s.ce?.oi ?? 0)), itemStyle: { color: '#10b981' },
+        markLine: visibleStrikes.some((s: Json) => s.is_atm) ? { symbol: 'none', silent: true, lineStyle: { color: '#38bdf8', type: 'dashed', width: 1 }, label: { formatter: 'ATM', color: '#7dd3fc', fontSize: 10 }, data: [{ xAxis: String(visibleStrikes.find((s: Json) => s.is_atm)?.strike) }] } : undefined },
       { name: 'PE OI', type: 'bar', stack: 'oi', data: visibleStrikes.map((s) => (s.pe?.oi ?? 0)), itemStyle: { color: '#ef4444' } },
     ],
   }), [visibleStrikes])
@@ -1885,25 +1963,43 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
       <ErrorBanner error={error} />
       {snap && (
         <Card title={`${symbol} · expiry ${snap.expiry || '—'} · DTE ${snap.dte_business ?? '—'}`}
-          right={<Pill className={snap.chain_ok ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}>
-            {snap.chain_ok ? 'chain ok' : 'chain stale'} · age {fmtAge(snap.agg_age_s)}
-          </Pill>}>
+          right={marketOpen
+            ? <Pill className={snap.chain_ok ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}>
+                {snap.chain_ok ? 'chain ok' : 'chain stale'} · age {fmtAge(snap.agg_age_s)}
+              </Pill>
+            : <Pill className="bg-slate-600/20 text-slate-300 ring-slate-600/40">FINAL · {snap.chain_ok ? 'session close' : 'chain stale'}</Pill>}>
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:grid-cols-6">
-            <KV label="Spot" value={snap.spot} />
-            <KV label="Change %" value={snap.change_pct} />
-            <KV label="Future" value={snap.future_ltp} />
-            <KV label="Basis" value={snap.basis} />
-            <KV label="ATM strike" value={snap.atm_strike} />
-            <KV label="Straddle" value={snap.atm_straddle} />
-            <KV label="ATM IV" value={snap.atm_iv} />
-            <KV label="PCR" value={snap.live_pcr} />
-            <KV label="Max pain" value={snap.max_pain} />
+            <KV label="Spot" value={fmtSpot(snap.spot)} />
+            <KV label="Change %" value={<span className={Number(snap.change_pct) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{snap.change_pct !== null && snap.change_pct !== undefined ? `${Number(snap.change_pct) >= 0 ? '+' : ''}${fmtNum(snap.change_pct, 2)}%` : '—'}</span>} />
+            <KV label="Future" value={fmtSpot(snap.future_ltp)} />
+            <KV label="Basis" value={snap.basis !== null && snap.basis !== undefined ? `${Number(snap.basis) >= 0 ? '+' : ''}${fmtNum(snap.basis, 1)}` : '—'} />
+            <KV label="ATM strike" value={fmtNum(snap.atm_strike, 0)} />
+            <KV label="Straddle" value={snap.atm_straddle !== null && snap.atm_straddle !== undefined ? fmtNum(snap.atm_straddle, 1) : '—'} />
+            <KV label="ATM IV" value={snap.atm_iv !== null && snap.atm_iv !== undefined ? `${fmtNum(snap.atm_iv, 1)}%` : '—'} />
+            <KV label="PCR" value={fmtNum(snap.live_pcr, 2)} />
+            <KV label="Max pain" value={fmtNum(snap.max_pain, 0)} />
             <KV label="Max OI CE / PE" value={`${fmtValue(snap.max_oi_ce)} / ${fmtValue(snap.max_oi_pe)}`} />
             <KV label="GEX regime" value={snap.gex_regime} />
-            <KV label="GEX flip" value={snap.gex_flip_level} />
+            <KV label="GEX flip" value={fmtNum(snap.gex_flip_level, 0)} />
           </div>
         </Card>
       )}
+      {(() => {
+        const b3 = cockpit?.block3_live?.[symbol] as Json | undefined
+          const age = b3?.age_sec as number | null | undefined
+          const ageTone = age === null || age === undefined ? 'text-slate-400' : age <= 30 ? 'text-emerald-400' : age > 60 ? 'text-rose-400' : 'text-amber-300'
+          const i15 = b3?.i15_pass
+          return (
+            <Card title={`Live Block 3 · ${symbol}`} right={<span className={`text-xs ${ageTone}`}>age {fmtAge(age as number | null)}</span>}>
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                <KV label="PCR_FLOW div" value={fmtNum(b3?.pcr_flow_div, 3)} />
+                <KV label="OB_PRESSURE" value={fmtNum(b3?.ob_pressure_30s, 3)} />
+                <KV label="Basis %" value={fmtNum(b3?.basis_pct, 3)} />
+                <KV label="I15 liquidity" value={<span className={i15 === null || i15 === undefined ? 'text-slate-400' : i15 ? 'text-emerald-400' : 'text-rose-400'}>{i15 === null || i15 === undefined ? '—' : i15 ? 'PASS' : 'FAIL'}</span>} />
+              </div>
+            </Card>
+          )
+        })()}
       <Card title={`Intraday · spot vs futures${intraday?.date ? ` · ${intraday.date}` : ''}`}>
         <PriceChart points={intradayPoints} />
       </Card>
@@ -1915,22 +2011,6 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
           {visibleStrikes.length > 0 ? <EChart option={oiOption} /> : <div className="text-sm text-slate-500">No chain data.</div>}
         </Card>
       </div>
-      {(() => {
-        const b3 = cockpit?.block3_live?.[symbol] as Json | undefined
-        const age = b3?.age_sec as number | null | undefined
-        const ageTone = age === null || age === undefined ? 'text-slate-400' : age <= 30 ? 'text-emerald-400' : age > 60 ? 'text-rose-400' : 'text-amber-300'
-        const i15 = b3?.i15_pass
-        return (
-          <Card title={`Live Block 3 · ${symbol}`} right={<span className={`text-xs ${ageTone}`}>age {fmtAge(age as number | null)}</span>}>
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              <KV label="PCR_FLOW div" value={fmtNum(b3?.pcr_flow_div, 3)} />
-              <KV label="OB_PRESSURE" value={fmtNum(b3?.ob_pressure_30s, 3)} />
-              <KV label="Basis %" value={fmtNum(b3?.basis_pct, 3)} />
-              <KV label="I15 liquidity" value={i15 === null || i15 === undefined ? '—' : i15 ? 'PASS' : 'FAIL'} />
-            </div>
-          </Card>
-        )
-      })()}
       <Card title={`Chain ladder (${strikes.length} strikes · ${snap?.chain_fields ?? 0} legs)`}>
         <div className="max-h-[65vh] overflow-auto">
           <table className="w-full text-sm">
@@ -1983,14 +2063,19 @@ function ResearchGovernanceCard({ onAuthFail }: { onAuthFail: () => void }) {
   const reg = gov.registry_summary ?? {}
   const hyps = (reg.hypotheses as Json[] | undefined) ?? []
   const fwd = Number(sa.forward_trades ?? 0)
+  const ratePct = cs.rate_pct !== null && cs.rate_pct !== undefined ? Number(cs.rate_pct) : null
+  const cleanTone = ratePct === null ? 'text-slate-300' : ratePct >= 95 ? 'text-emerald-300' : ratePct >= 85 ? 'text-amber-300' : 'text-rose-300'
+  const l1Val = sa.avg_l1_slippage_pct_credit !== null && sa.avg_l1_slippage_pct_credit !== undefined ? Number(sa.avg_l1_slippage_pct_credit) : null
+  const l1Tone = l1Val === null ? 'text-slate-400' : l1Val <= 3 ? 'text-emerald-300' : 'text-rose-300'
+  const h4Pnl = Number(h4.pnl_inr ?? 0)
   return (
-    <Card title="Research governance" right={<button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800">Refresh</button>}>
+    <Card title="Research governance">
       <ErrorBanner error={err} />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <KV label="Clean sessions" value={`${cs.clean ?? 0} / ${cs.total ?? 0}${cs.rate_pct !== null && cs.rate_pct !== undefined ? ` (${fmtNum(cs.rate_pct, 1)}%)` : ''} · target ${cs.target_sessions ?? 60}`} />
+        <KV label="Clean sessions" value={<span className={cleanTone}>{cs.clean ?? 0} / {cs.total ?? 0}{ratePct !== null ? ` (${fmtNum(ratePct, 1)}%)` : ''} · target 95%</span>} />
         <KV label="S-A gates" value={`${fwd} / ${sa.kill_gate_n ?? 20} kill · ${sa.promote_gate_n ?? 30} promote`} />
-        <KV label="S-A L1 spread %" value={fmtNum(sa.avg_l1_slippage_pct_credit, 2)} />
-        <KV label="H-004 SH2" value={`${h4.forward_trades ?? 0} trades · ${fmtInr(h4.pnl_inr, 0)}`} />
+        <KV label="S-A L1 spread" value={<span className={l1Tone}>{l1Val !== null ? `${fmtNum(l1Val, 2)}%` : '—'} <span className="text-slate-500">≤3%</span></span>} />
+        <KV label="H-004 SH2" value={<span>{h4.forward_trades ?? 0} trades · <span className={h4Pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(h4Pnl, 0)}</span></span>} />
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
         <Pill className={reg.eod_vrp_track === 'CLOSED' ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30' : 'bg-slate-500/15 text-slate-300 ring-slate-500/30'}>EOD VRP: {String(reg.eod_vrp_track ?? '—')}</Pill>
@@ -2042,30 +2127,43 @@ function ResearchPage({ onAuthFail }: { onAuthFail: () => void }) {
           <>
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               <KV label="Forward trades" value={`${forward} / ${needed}`} />
-              <KV label="Forward P&L" value={fmtInr(summary?.forward_pnl, 2)} />
+              <KV label="Forward P&L" value={<span className={Number(summary?.forward_pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(summary?.forward_pnl, 2)}</span>} />
               <KV label="In-sample trades" value={summary?.in_sample_rows} />
-              <KV label="In-sample P&L" value={fmtInr(summary?.in_sample_pnl, 2)} />
+              <KV label="In-sample P&L" value={<span className={Number(summary?.in_sample_pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(summary?.in_sample_pnl, 2)}</span>} />
             </div>
-            <div className="mt-3 h-2 w-full rounded bg-slate-800">
+            <div className="relative mt-3 h-2 w-full rounded bg-slate-800">
               <div className="h-2 rounded bg-sky-500" style={{ width: `${pct}%` }} />
+              <div className="absolute -top-1 h-4 w-0.5 bg-rose-400" style={{ left: `${Math.min(100, (20 / Math.max(1, needed)) * 100)}%` }} title="Kill gate: 20 forward trades" />
+              <div className="absolute -top-1 h-4 w-0.5 bg-emerald-400" style={{ left: '100%' }} title="Promotion gate: 30 forward trades" />
             </div>
-            <div className="mt-1 text-[11px] text-slate-500">Promotion gate: ≥ {needed} forward trades with bootstrap CI &gt; 0 after 2× costs. Forward rows only count from 2026-12-16.</div>
+            <div className="mt-1 flex flex-wrap justify-between text-[11px] text-slate-500">
+              <span>Promotion gate: ≥ {needed} forward trades with bootstrap CI &gt; 0 after 2× costs. Forward rows only count from 2026-12-16.</span>
+              <span>kill 20 · promote {needed}</span>
+            </div>
             <div className="mt-3 overflow-x-auto">
               <table className="w-full text-sm">
                 <thead className="text-left text-xs uppercase text-slate-500">
-                  <tr><th className="py-1">Date</th><th>Bucket</th><th>Symbol</th><th>P&amp;L</th><th>R</th><th>Exit</th></tr>
+                  <tr><th className="py-1">Date</th><th>Bucket</th><th>Symbol</th><th className="text-right">P&amp;L</th><th className="text-right">R</th><th className="text-right">L1 spread</th><th>I15</th><th>Exit</th></tr>
                 </thead>
                 <tbody>
                   {rows.map((r: Json, i: number) => {
                     const pnl = r.net_pnl ?? r.pnl
+                    const rMult = r.r_multiple ?? (pnl !== null && pnl !== undefined ? Number(pnl) / 10000 : null)
+                    const l1a = r.entry_leg_short_spread_pct
+                    const l1b = r.entry_leg_wing_spread_pct
+                    const l1Txt = (l1a !== null && l1a !== undefined) || (l1b !== null && l1b !== undefined)
+                      ? `${l1a !== null && l1a !== undefined ? fmtNum(l1a, 2) : '—'} / ${l1b !== null && l1b !== undefined ? fmtNum(l1b, 2) : '—'}`
+                      : '—'
                     return (
                       <tr key={i} className="border-t border-slate-800/60">
                         <td className="py-1">{String(r.date ?? '—')}</td>
                         <td><Pill className={r.bucket === 'forward' ? 'bg-sky-500/15 text-sky-300 ring-sky-500/30' : 'bg-slate-600/20 text-slate-400 ring-slate-600/40'}>{String(r.bucket)}</Pill></td>
                         <td>{String(r.symbol ?? '—')}</td>
-                        <td className={(pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(pnl, 2)}</td>
-                        <td>{fmtNum(r.r_multiple, 2)}</td>
-                        <td className="text-slate-400">{String(r.exit_reason ?? '—')}</td>
+                        <td className={`text-right font-mono ${(pnl ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{fmtInr(pnl, 2)}</td>
+                        <td className="text-right font-mono">{rMult !== null && rMult !== undefined && Number.isFinite(Number(rMult)) ? fmtNum(rMult, 2) : '—'}</td>
+                        <td className="text-right font-mono text-xs text-slate-300">{l1Txt}</td>
+                        <td>{r.entry_i15_pass === null || r.entry_i15_pass === undefined ? '—' : r.entry_i15_pass ? <span className="text-emerald-400">pass</span> : <span className="text-rose-400">fail</span>}</td>
+                        <td className="text-slate-400">{String(r.exit_reason ?? (pnl !== null && pnl !== undefined ? ((pnl ?? 0) >= 0 ? 'target/time' : 'stop') : '—'))}</td>
                       </tr>
                     )
                   })}
@@ -2292,8 +2390,9 @@ function SetupCardView({ setup }: { setup: AlertSetup }) {
   const isRange = setup.type === 'RANGE_BOUND_SETUP'
   const isGamma = setup.type === 'GAMMA_TRAP'
   const isSkew = setup.type === 'SKEW_FADE_SETUP'
-  const met = setup.conditionsMet
   const total = setup.conditionsTotal
+  const actualMet = setup.conditions.length > 0 ? setup.conditions.filter((c) => c.passed).length : setup.conditionsMet
+  const met = Math.min(total, actualMet)
   const missing = setup.conditions.filter((c) => !c.passed).map((c) => c.label)
   const typeTone = isGamma
     ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
@@ -2344,7 +2443,7 @@ function SetupCardView({ setup }: { setup: AlertSetup }) {
       {isRange ? (
         <div className="grid gap-3 xl:grid-cols-2">
           {setup.box && <SetupBoxVisual box={setup.box} />}
-          <SetupConditionsList conditions={setup.conditions} twoColumn={false} />
+          <SetupConditionsList conditions={setup.conditions} />
         </div>
       ) : (
         <SetupConditionsList conditions={setup.conditions} />
@@ -2846,16 +2945,15 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
       {info && <div className="rounded border border-emerald-700 bg-emerald-950/40 px-2 py-1 text-xs text-emerald-200">{info}</div>}
 
       {sessionEvents.length > 0 && (
-        <Card title="Session timeline">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            {sessionEvents.map((ev: Json) => (
-              <span key={Number(ev.id)} className="flex items-center gap-1.5 rounded border border-slate-700 bg-slate-950/60 px-2 py-1">
-                <span className="font-mono text-slate-400">{fmtTimeIst(ev.ts)}</span>
-                <span className="text-slate-200">{String(ev.title || '')}</span>
-              </span>
-            ))}
-          </div>
-        </Card>
+        <div className="flex flex-wrap items-center gap-2 rounded border border-slate-800/80 bg-slate-900/40 px-3 py-1.5 text-xs">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Session timeline</span>
+          {sessionEvents.map((ev: Json) => (
+            <span key={Number(ev.id)} className="flex items-center gap-1.5 text-slate-300">
+              <span className="font-mono text-slate-500">{fmtTimeIst(ev.ts)}</span>
+              <span>{String(ev.title || '')}</span>
+            </span>
+          ))}
+        </div>
       )}
 
       <Card title="Alerts" right={
@@ -2864,31 +2962,43 @@ function AlertsPage({ session, snapshot, onAuthFail, onNavigate }: {
           <button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800">Refresh</button>
         </div>
       }>
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <div className="flex overflow-hidden rounded border border-slate-700">
-            {PRIMARY_KINDS.map((k) => (
-              <button key={k.id} onClick={() => chooseKind(k.id)}
-                className={`px-3 py-1 text-sm ${kind === k.id ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
-                {k.label}
-              </button>
-            ))}
-          </div>
-          {isPrimary && (
+        <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Mode</span>
             <div className="flex overflow-hidden rounded border border-slate-700">
-              {(kind === 'intraday' ? (['stocks', 'timeline', 'activity'] as const) : (['stocks', 'timeline'] as const)).map((v) => (
-                <button key={v} onClick={() => setView(v)}
-                  className={`px-2 py-1 text-xs ${view === v ? 'bg-slate-700 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
-                  {v === 'stocks' ? 'By stock' : v === 'timeline' ? 'Timeline' : 'Activity'}
+              {PRIMARY_KINDS.map((k) => (
+                <button key={k.id} onClick={() => chooseKind(k.id)}
+                  className={`px-3 py-1 text-sm ${kind === k.id ? 'bg-sky-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
+                  {k.label}
                 </button>
               ))}
             </div>
+          </div>
+          {isPrimary && (
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">View</span>
+              <div className="flex overflow-hidden rounded border border-slate-700">
+                {(kind === 'intraday' ? (['stocks', 'timeline', 'activity'] as const) : (['stocks', 'timeline'] as const)).map((v) => (
+                  <button key={v} onClick={() => setView(v)}
+                    className={`px-2 py-1 text-xs ${view === v ? 'bg-slate-700 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
+                    {v === 'stocks' ? 'By stock' : v === 'timeline' ? 'Timeline' : 'Activity'}
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
-          {OTHER_KINDS.map((k) => (
-            <button key={k.id || 'all'} onClick={() => chooseKind(k.id)}
-              className={`rounded px-2 py-1 text-xs ${kind === k.id ? 'bg-slate-600 text-white' : 'border border-slate-700 text-slate-300 hover:bg-slate-800'}`}>
-              {k.label}
-            </button>
-          ))}
+          <span className="hidden h-4 w-px bg-slate-800 sm:inline-block" />
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Kind</span>
+            <div className="flex flex-wrap gap-1">
+              {OTHER_KINDS.map((k) => (
+                <button key={k.id || 'all'} onClick={() => chooseKind(k.id)}
+                  className={`rounded px-2 py-1 text-xs ${kind === k.id ? 'bg-slate-600 text-white' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'}`}>
+                  {k.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
@@ -3344,7 +3454,10 @@ function SignalsPage({ onAuthFail }: { onAuthFail: () => void }) {
     <div className="space-y-4">
       <ErrorBanner error={error} />
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-        <span>Current scoring state per index/mode — alerts for triggered events live in the Alerts tab.</span>
+        <span className="flex flex-wrap items-center gap-2">
+          <Pill className="bg-amber-500/15 text-amber-300 ring-amber-500/30">LEGACY CONTROL</Pill>
+          Current scoring state per index/mode — production heuristics, not a validated strategy; alerts for triggered events live in Alerts.
+        </span>
         <button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 hover:bg-slate-800">Refresh</button>
       </div>
       {orderedItems.length === 0 ? (
@@ -3373,16 +3486,24 @@ function RiskPage({ snapshot }: { snapshot: Json | null }) {
   const openR = Number(account.open_r_used || 0)
   const dailyPnl = Number(account.daily_realized_pnl ?? 0)
   const dailyLimit = dailyFlattenR * rUnit
+  const dailyHalt = dailyStopNewR * rUnit
   const rPct = maxOpenR > 0 ? Math.min(100, Math.max(0, (openR / maxOpenR) * 100)) : 0
   const dayPct = dailyLimit < 0 ? Math.min(100, Math.max(0, (dailyPnl / dailyLimit) * 100)) : 0
+  const haltPct = dailyLimit < 0 && dailyHalt < 0 ? Math.min(100, Math.max(0, (dailyHalt / dailyLimit) * 100)) : null
+  const perIndex: Record<string, number> = {}
+  for (const p of positions) {
+    const sym = String(p.symbol || '?')
+    perIndex[sym] = (perIndex[sym] ?? 0) + 1
+  }
+  const perIndexChips = Object.entries(perIndex).map(([sym, n]) => `${sym} ${n}/${maxPerIndex}`).join(' · ')
   return (
     <div className="space-y-4">
-      <Card title="Exposure vs risk budget (design reference limits)">
+      <Card title="Exposure vs risk budget (configured limits)">
         <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
           <KV label="Risk unit (1R)" value={fmtInr(rUnit)} />
           <KV label="Open R at risk" value={`${fmtNum(openR, 2)} / ${fmtNum(maxOpenR, 2)} R`} />
-          <KV label="Open positions" value={positions.length} />
-          <KV label="Day P&L" value={fmtInr(dailyPnl, 2)} />
+          <KV label="Open positions" value={<span>{positions.length} / {maxPositions}{perIndexChips ? <span className="ml-1 text-[11px] text-slate-400">({perIndexChips})</span> : null}</span>} />
+          <KV label="Day P&L" value={<span className={dailyPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtInr(dailyPnl, 2)}</span>} />
         </div>
         <div className="mt-3 space-y-2">
           <div>
@@ -3390,8 +3511,14 @@ function RiskPage({ snapshot }: { snapshot: Json | null }) {
             <div className="h-2 w-full rounded bg-slate-800"><div className="h-2 rounded bg-sky-500" style={{ width: `${rPct}%` }} /></div>
           </div>
           <div>
-            <div className="mb-1 flex justify-between text-[11px] text-slate-400"><span>Daily P&amp;L vs stop ({fmtInr(dailyLimit)})</span><span>{fmtInr(dailyPnl, 2)}</span></div>
-            <div className="h-2 w-full rounded bg-slate-800"><div className="h-2 rounded bg-amber-500" style={{ width: `${dayPct}%` }} /></div>
+            <div className="mb-1 flex justify-between text-[11px] text-slate-400"><span>Daily P&amp;L vs stop (halt new {fmtInr(dailyHalt)} / flatten {fmtInr(dailyLimit)})</span><span>{fmtInr(dailyPnl, 2)}</span></div>
+            <div className="relative h-2 w-full rounded bg-slate-800">
+              <div className="h-2 rounded bg-amber-500" style={{ width: `${dayPct}%` }} />
+              {haltPct !== null && (
+                <div className="absolute -top-1 h-4 w-0.5 bg-rose-400" style={{ left: `${haltPct}%` }} title={`${fmtNum(dailyStopNewR, 2)}R entry halt (${fmtInr(dailyHalt)})`} />
+              )}
+            </div>
+            {haltPct !== null && <div className="mt-0.5 text-right text-[10px] text-rose-300/80">▲ {fmtNum(dailyStopNewR, 2)}R halt new entries at {fmtInr(dailyHalt)}</div>}
           </div>
         </div>
         <div className="mt-2 text-[11px] text-slate-500">Configured limits: 1R = {fmtNum(riskUnitPct * 100, 2)}% capital; max open loss {fmtNum(maxOpenR, 2)}R; daily stop new entries {fmtNum(dailyStopNewR, 2)}R / flatten {fmtNum(dailyFlattenR, 2)}R; ≤{maxPositions} positions and ≤{maxPerIndex} per index. Values above are current exposure.</div>
@@ -3401,13 +3528,13 @@ function RiskPage({ snapshot }: { snapshot: Json | null }) {
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="text-left text-xs uppercase text-slate-500">
-                <tr><th className="py-1">Symbol</th><th>Strategy</th><th>Expiry</th><th>R multiple</th><th>Max loss/lot</th><th>Risk unit</th><th>Flag</th><th>Mark</th><th>Chain</th><th>Trigger</th></tr>
+                <tr><th className="py-1">Symbol</th><th>Strategy</th><th>Expiry</th><th className="text-right">R multiple</th><th className="text-right">Max loss/lot</th><th className="text-right">Risk unit</th><th>Flag</th><th>Mark</th><th>Chain</th><th>Trigger</th></tr>
               </thead>
               <tbody>
                 {positions.map((p: Json, i: number) => (
                   <tr key={p.position_id ?? i} className="border-t border-slate-800/60">
                     <td className="py-1 font-medium">{p.symbol}</td><td>{p.strategy}</td><td>{p.expiry}</td>
-                    <td>{fmtNum(p.r_multiple, 2)}</td><td>{fmtInr(p.max_loss_per_lot)}</td><td>{fmtInr(p.risk_unit)}</td>
+                    <td className="text-right font-mono">{fmtNum(p.r_multiple, 2)}</td><td className="text-right font-mono">{fmtInr(p.max_loss_per_lot)}</td><td className="text-right font-mono">{fmtInr(p.risk_unit)}</td>
                     <td>{p.risk_flag || '—'}</td><td>{p.mark_policy || '—'}</td>
                     <td>{p.chain_matches ? 'ok' : 'mismatch'}</td>
                     <td>{p.trigger_reason ? `${p.trigger_reason} (${p.trigger_streak ?? 0})` : '—'}</td>
@@ -3436,7 +3563,11 @@ function OpsHealthCard({ onAuthFail }: { onAuthFail: () => void }) {
     const t = window.setInterval(() => { void load() }, 30000)
     return () => window.clearInterval(t)
   }, [load])
-  if (!health) return <Card title="Capture, backups & host"><div className="text-sm text-slate-500">{err || 'Loading ops health…'}</div></Card>
+  if (!health) return (
+    <Card title="Capture, backups & host" right={<button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800">Retry</button>}>
+      {err ? <ErrorBanner error={err} /> : <div className="text-sm text-slate-500">Loading ops health…</div>}
+    </Card>
+  )
   const cap = health.capture_today ?? {}
   const bk = health.backups ?? {}
   const host = health.host ?? {}
@@ -3491,7 +3622,6 @@ function OpsPage({ snapshot, onAuthFail }: { snapshot: Json | null; onAuthFail: 
   const timers = ((ops?.timers as Json | undefined)?.items as Json[] | undefined) ?? []
   const timersError = (ops?.timers as Json | undefined)?.error as string | null | undefined
   const services = (snapshot?.overview?.services as Json[] | undefined) ?? []
-  const capture = ops?.capture as Json | undefined
   const archive = ops?.archive as Json | undefined
   const shadow = ops?.shadow as Json | undefined
   return (
@@ -3515,16 +3645,9 @@ function OpsPage({ snapshot, onAuthFail }: { snapshot: Json | null; onAuthFail: 
           </table>
         )}
       </Card>
-      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        <Card title="Capture today">
-          <div className="space-y-1 text-sm">
-            <div>{capture?.present ? `${capture.files} files · ${capture.chain_keys} chain keys` : 'manifest missing'}</div>
-            <div className="text-xs text-slate-500">snapshots {fmtValue(capture?.snapshots_taken)}</div>
-          </div>
-        </Card>
+      <div className="grid gap-4 md:grid-cols-2">
         <Card title="Archive"><div className="text-sm">{String(archive?.count ?? 0)} day(s)</div><div className="text-xs text-slate-500">latest {fmtValue((archive?.latest as Json | undefined)?.day)}</div></Card>
         <Card title="Shadow S-A"><div className="text-sm">{shadow?.present ? `${fmtValue(shadow.rows)} rows` : 'not present'}</div><div className="text-xs text-slate-500">modified {fmtIst(String(shadow?.modified ?? ''))}</div></Card>
-        <Card title="Backup"><div className="text-sm">{ops?.backup_target_configured ? 'target configured' : 'target not configured'}</div><div className="text-xs text-slate-500">nightly 19:00</div></Card>
       </div>
       <Card title={`Services (${services.filter((s: Json) => s.ok).length}/${services.length} healthy)`}>
         <div className="overflow-x-auto">
@@ -3533,8 +3656,10 @@ function OpsPage({ snapshot, onAuthFail }: { snapshot: Json | null; onAuthFail: 
             <tbody>
               {services.map((s: Json, i: number) => (
                 <tr key={i} className="border-t border-slate-800/60">
-                  <td className="py-1">{String(s.name)}</td>
-                  <td><Pill className={s.ok ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}>{String(s.status)}</Pill></td>
+                  <td className="py-1"><a href={`#/logs?unit=${logUnitForService(String(s.name))}`} className="text-sky-300 hover:underline">{String(s.name)}</a></td>
+                  <td>{s.ok
+                    ? <span className="inline-flex items-center gap-1.5 text-slate-400"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />{String(s.status)}</span>
+                    : <Pill className="bg-rose-500/15 text-rose-300 ring-rose-500/30">{String(s.status)}</Pill>}</td>
                   <td>{fmtAge(s.age_s as number | null)}</td>
                   <td className="font-mono text-xs text-slate-400">{String(s.version ?? '—')}</td>
                   <td className="font-mono text-xs text-slate-500">{String(s.commit ?? '—')}</td>
@@ -3918,12 +4043,24 @@ function DailySection({ doc, onOpenSectorRotation }: { doc: Json; onOpenSectorRo
   const safeIdx = Math.min(pIdx, Math.max(0, pDays.length - 1))
   const pRows = pDays[safeIdx] as Json | undefined
   const pNames = pDays[0] ? Object.keys(pDays[0]).filter((k) => k !== 'date') : []
+  const fiiP = pDays[safeIdx]?.FII as Json | undefined
+  const fiiLongPct = fiiP && Number(fiiP.Long) + Number(fiiP.Short) > 0 ? (Number(fiiP.Long) / (Number(fiiP.Long) + Number(fiiP.Short))) * 100 : null
+  const flowNode = (v: any) => {
+    const n = toNumOrNull(v)
+    if (n === null) return '—'
+    return <span className={`font-mono ${n >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{n.toLocaleString('en-IN', { maximumFractionDigits: 1, minimumFractionDigits: 1, signDisplay: 'exceptZero' })}</span>
+  }
+  const biasNode = (v: any) => {
+    const u = String(v || '').toUpperCase()
+    const tone = u.includes('BULL') ? 'text-emerald-400' : u.includes('BEAR') ? 'text-rose-400' : 'text-slate-300'
+    return <span className={tone}>{fmtValue(v)}</span>
+  }
   return (
     <section id={`daily-${String(doc.date)}`} className="space-y-3">
       <Card title={`${fmtDateIst(String(doc.date))} · Day info`} right={<span className="text-xs text-slate-500">generated {fmtIst(String(doc.generated_at ?? ''))}</span>}>
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:grid-cols-6">
+        <div className="grid gap-2 sm:grid-cols-3">
           {indices.map((i: Json) => (
-            <KV key={String(i.symbol)} label={String(i.symbol)} value={`${fmtNum(i.spot, 2)} · exp ${String(i.expiry ?? '—')} · IV ${fmtNum(i.atm_iv, 2)} · PCR ${fmtNum(i.live_pcr, 2)}`} />
+            <KV key={String(i.symbol)} label={String(i.symbol)} value={`${fmtSpot(i.spot)} · exp ${shortExpiry(i.expiry)} · IV ${fmtNum(i.atm_iv, 1)}% · PCR ${fmtNum(i.live_pcr, 2)}`} />
           ))}
         </div>
       </Card>
@@ -3933,14 +4070,14 @@ function DailySection({ doc, onOpenSectorRotation }: { doc: Json; onOpenSectorRo
             <>
               <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
                 <KV label="Date" value={fii.date} />
-                <KV label="FII cash (₹ Cr)" value={fii.fii_cash_net} />
-                <KV label="DII cash (₹ Cr)" value={fii.dii_cash_net} />
-                <KV label="5d FII cash (₹ Cr)" value={fii.fii_cash_5d_sum} />
-                <KV label="FII index fut (₹ Cr)" value={fii.fii_index_fut_net} />
-                <KV label="FII index opt (₹ Cr)" value={fii.fii_index_opt_net} />
-                <KV label="Cash bias" value={fii.bias_cash} />
-                <KV label="Index fut bias" value={fii.bias_index_fut} />
-                <KV label="Stock fut / opt" value={`${fmtValue(fii.fii_stock_fut_net)} / ${fmtValue(fii.fii_stock_opt_net)}`} />
+                <KV label="FII cash (₹ Cr)" value={flowNode(fii.fii_cash_net)} />
+                <KV label="DII cash (₹ Cr)" value={flowNode(fii.dii_cash_net)} />
+                <KV label="5d FII cash (₹ Cr)" value={flowNode(fii.fii_cash_5d_sum)} />
+                <KV label="FII index fut (₹ Cr)" value={flowNode(fii.fii_index_fut_net)} />
+                <KV label="FII index opt (₹ Cr)" value={flowNode(fii.fii_index_opt_net)} />
+                <KV label="Cash bias" value={biasNode(fii.bias_cash)} />
+                <KV label="Index fut bias" value={biasNode(fii.bias_index_fut)} />
+                <KV label="Stock fut / opt" value={<span className="font-mono">{flowNode(fii.fii_stock_fut_net)} <span className="text-slate-500">/</span> {flowNode(fii.fii_stock_opt_net)}</span>} />
               </div>
               <div className="mt-2"><FiiFlowChart last5={(fii.last5 as Json[] | undefined) ?? []} /></div>
             </>
@@ -3961,19 +4098,24 @@ function DailySection({ doc, onOpenSectorRotation }: { doc: Json; onOpenSectorRo
           ) : undefined}>
           {!pRows ? <div className="text-sm text-slate-500">No participant OI data.</div> : (
             <>
-              <div className="mb-1 text-[11px] text-slate-500">
-                {String(pRows.date)} · Net / Long / Short contracts · {pDays.length} session(s) available
+              <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                <span>{String(pRows.date)} · Net / Long / Short contracts · {pDays.length} session(s) available</span>
+                {fiiLongPct !== null && (
+                  <Pill className={fiiLongPct >= 60 ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : fiiLongPct <= 40 ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30' : 'bg-slate-600/20 text-slate-300 ring-slate-600/40'}>
+                    FII long {fmtNum(fiiLongPct, 1)}% of gross
+                  </Pill>
+                )}
               </div>
               <table className="w-full text-sm">
-                <thead className="text-left text-xs uppercase text-slate-500"><tr><th className="py-1">Participant</th><th>Net</th><th>Long</th><th>Short</th></tr></thead>
+                <thead className="text-left text-xs uppercase text-slate-500"><tr><th className="py-1">Participant</th><th className="text-right">Net</th><th className="text-right">Long</th><th className="text-right">Short</th></tr></thead>
                 <tbody>
                   {pNames.map((name) => {
                     const val = pRows[name] as Json
                     return (
                       <tr key={name} className="border-t border-slate-800/60">
                         <td className="py-1">{name}</td>
-                        <td className={Number(val?.Net) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>{fmtNum(val?.Net, 0)}</td>
-                        <td>{fmtNum(val?.Long, 0)}</td><td>{fmtNum(val?.Short, 0)}</td>
+                        <td className={`text-right font-mono ${Number(val?.Net) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{fmtNum(val?.Net, 0)}</td>
+                        <td className="text-right font-mono">{fmtNum(val?.Long, 0)}</td><td className="text-right font-mono">{fmtNum(val?.Short, 0)}</td>
                       </tr>
                     )
                   })}

@@ -7,6 +7,8 @@ Every change is audited.
 """
 from __future__ import annotations
 
+import os
+
 from services.paper_trading.models import (
     CONFIG_KEY,
     CONFIG_SCHEMA,
@@ -62,7 +64,12 @@ def paper_config_state(redis) -> dict:
         "schema": _paper_schema(),
         "values": values,
         "raw": {k: raw[k] for k in raw},
-        "flags": [dict(flag, read_only=True) for flag in PHASE0_FLAGS],
+        "flags": [
+            dict(flag, read_only=True,
+                 active=os.environ.get(flag["env"], flag["default"]),
+                 overridden=os.environ.get(flag["env"], flag["default"]) != flag["default"])
+            for flag in PHASE0_FLAGS
+        ],
     }
 
 
