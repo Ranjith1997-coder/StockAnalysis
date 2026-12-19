@@ -79,11 +79,18 @@ function dqTone(dq: string): string {
   return 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
 }
 
-function phaseLabel(phase: unknown): string {
-  const p = String(phase || '').toLowerCase()
+function phaseLabel(session: any): string {
+  const sp = String(session?.session_phase || '').toUpperCase()
+  if (['CAS_REFERENCE', 'CAS_ENTRY', 'CAS_MATCH', 'FNO_EXTENDED'].includes(sp)) return 'CAS · F&O EXT'
+  if (sp === 'POST_CLOSE') return 'POST-CLOSE'
+  if (sp === 'PRE_OPEN') return 'PRE-OPEN'
+  if (sp === 'OPEN') return 'OPEN'
+  if (sp === 'UNKNOWN') return 'UNKNOWN'
+  const p = String(session?.phase || '').toLowerCase()
   if (p === 'post_close') return 'POST-CLOSE'
   if (p === 'pre_open') return 'PRE-OPEN'
   if (p === 'open') return 'OPEN'
+  if (p === 'closed') return 'CLOSED'
   return p ? p.toUpperCase().replace(/_/g, '-') : '—'
 }
 
@@ -316,7 +323,7 @@ function TopBar({ session, snapshot, connected, tab, setTab, onLogout, onAuthFai
           <span className="text-sm font-semibold tracking-tight text-white">StockAnalysis</span>
           {overview && (
             <span className="whitespace-nowrap font-mono text-[11px] uppercase tracking-wider text-slate-400 tabular-nums">
-              {phaseLabel(overview.session?.phase)} <span className="text-slate-600">·</span> {fmtIst(overview.as_of).slice(-8)}
+              {phaseLabel(overview.session)} <span className="text-slate-600">·</span> {fmtIst(overview.as_of).slice(-8)}
             </span>
           )}
           {overview && (

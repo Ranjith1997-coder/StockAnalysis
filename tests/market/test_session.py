@@ -119,7 +119,8 @@ def test_override_early_close_and_expiry_day(tmp_path, cas_on):
     assert sched.contract_close == dtime(15, 30)  # expiry_close default unless overridden
     assert sched.fno_close == dtime(14, 0)
     assert sched.source == "override"
-    assert get_schedule(_dt(14, 0), overrides_path=p, trading_day=True).phase is SessionPhase.POST_CLOSE
+    assert get_schedule(_dt(14, 0), overrides_path=p, trading_day=True).phase is SessionPhase.OPEN
+    assert get_schedule(_dt(14, 1), overrides_path=p, trading_day=True).phase is SessionPhase.POST_CLOSE
 
 
 def test_malformed_overrides_fail_closed_unknown(tmp_path, cas_on):

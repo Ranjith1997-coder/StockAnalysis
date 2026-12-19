@@ -41,6 +41,7 @@ from lib.alerts import (
 )
 from lib.daily_info import list_daily_dates, load_daily_info
 from lib.fno.event_calendar import get_event_status, get_upcoming_events
+from lib.market.session import SessionPhase, get_schedule
 from lib.fno.option_math import daily_expected_move, expected_move_sigma
 from lib import live_quotes, market_hours, score_index, sector_rrg
 from lib.pulse import (
@@ -102,23 +103,35 @@ def _trading_day_cached(day_iso: str) -> bool:
         return day.weekday() < 5
 
 
+_LEGACY_PHASE = {
+    SessionPhase.PRE_OPEN: "pre_open",
+    SessionPhase.OPEN: "open",
+    SessionPhase.CAS_REFERENCE: "open",
+    SessionPhase.CAS_ENTRY: "open",
+    SessionPhase.CAS_MATCH: "open",
+    SessionPhase.FNO_EXTENDED: "open",
+    SessionPhase.POST_CLOSE: "post_close",
+    SessionPhase.CLOSED: "closed",
+    SessionPhase.UNKNOWN: "closed",
+}
+_CAS_PHASES = {
+    SessionPhase.CAS_REFERENCE, SessionPhase.CAS_ENTRY,
+    SessionPhase.CAS_MATCH, SessionPhase.FNO_EXTENDED,
+}
+
+
 def session_state(now: datetime | None = None, trading_day: bool | None = None) -> dict:
     now = _now(now)
     day = now.date()
     if trading_day is None:
         trading_day = _trading_day_cached(day.isoformat())
-    clock = now.time()
-    if not trading_day:
-        phase = "closed"
-    elif clock < MARKET_OPEN:
-        phase = "pre_open"
-    elif clock <= MARKET_CLOSE:
-        phase = "open"
-    else:
-        phase = "post_close"
+    sched = get_schedule(now, trading_day=trading_day)
+    phase = _LEGACY_PHASE.get(sched.phase, "closed")
     return {
         "phase": phase,
-        "trading_day": bool(trading_day),
+        "session_phase": sched.phase.value,
+        "cas_window": sched.phase in _CAS_PHASES,
+        "trading_day": bool(sched.is_trading_day) if sched.phase is not SessionPhase.UNKNOWN else False,
         "date": day.isoformat(),
         "time_ist": now.isoformat(timespec="seconds"),
     }
@@ -1627,7 +1640,7 @@ def get_sa_live(redis, settings: Settings, now: datetime | None = None) -> dict:
             "target_i15_spread_pct": None, "target_i15_oi": None, "i15_pass": None,
         }
         session = session_state(now)
-        if session["phase"] != "open":
+        if session["phase"] != "open" or session.get("cas_window"):
             return fallback
         try:
             tick = redis.hgetall("data:tick:BANKNIFTY") or {}
@@ -2108,10 +2121,13 @@ def get_cockpit(redis, settings: Settings, now: datetime | None = None) -> dict:
     now = _now(now)
 
     def _load():
+        sess = session_state(now)
         return {
             "schema_version": SCHEMA_VERSION,
             "asof_ist": now.isoformat(timespec="seconds"),
-            "phase": session_state(now)["phase"],
+            "phase": sess["phase"],
+            "session_phase": sess["session_phase"],
+            "cas_window": sess["cas_window"],
             "macro4": _macro4(redis, settings, now),
             "preopen_gap": _preopen_gap(redis),
             "participant_oi_extreme": _participant_oi_extreme(settings),

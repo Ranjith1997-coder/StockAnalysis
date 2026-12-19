@@ -179,7 +179,7 @@ def _phase_for(clock: dtime, *, cas: bool, cash_end: dtime, fno_close: dtime) ->
     if clock < dtime(9, 15):
         return SessionPhase.PRE_OPEN
     if not cas:
-        return SessionPhase.OPEN if clock < fno_close else SessionPhase.POST_CLOSE
+        return SessionPhase.OPEN if clock <= fno_close else SessionPhase.POST_CLOSE
     if clock < CAS_REF_START:
         return SessionPhase.OPEN
     if clock < CAS_REF_END:
