@@ -83,3 +83,47 @@ export function epochToIso(epoch: number | null | undefined): string | null {
   if (epoch === null || epoch === undefined || !Number.isFinite(Number(epoch))) return null
   return new Date(Number(epoch) * 1000).toISOString()
 }
+
+export type GlobalHealth = {
+  data_health: string
+  max_gap_sec: number | null
+  auth_ok: boolean
+  backup_ok: boolean
+  backup_last_ts: string | null
+  backup_reason?: string | null
+  event_today: {
+    tier: string
+    name?: string | null
+    stand_down: boolean
+    has_tentative: boolean
+    events?: any[]
+  }
+}
+
+export type SaLive = {
+  status: string
+  bnf_pct_from_open: number | null
+  trigger_pct: number
+  target_i15_spread_pct: number | null
+  target_i15_oi: number | null
+  i15_pass: boolean | null
+}
+
+export type SseSnapshot = {
+  overview?: Record<string, any>
+  positions?: Record<string, any>
+  global_health?: GlobalHealth
+  sa_live?: SaLive
+}
+
+export function fetchResearchGovernance(): Promise<Record<string, any>> {
+  return api('/api/v1/research/governance')
+}
+
+export function fetchOpsHealth(): Promise<Record<string, any>> {
+  return api('/api/v1/ops/health')
+}
+
+export function fetchCockpit(): Promise<Record<string, any>> {
+  return api('/api/v1/cockpit')
+}

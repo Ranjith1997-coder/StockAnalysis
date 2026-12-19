@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createChart, LineSeries } from 'lightweight-charts'
 import * as echarts from 'echarts'
-import { api, ApiError, epochToIso, fmtAge, fmtDateIst, fmtInr, fmtIst, fmtNum, fmtTimeIst, istDay, type Session } from './api'
+import { api, ApiError, epochToIso, fetchCockpit, fetchOpsHealth, fetchResearchGovernance, fmtAge, fmtDateIst, fmtInr, fmtIst, fmtNum, fmtTimeIst, istDay, type GlobalHealth, type Session } from './api'
 import {
   compareAlertGroupsByImportance,
   compareAlertsByImportance,
@@ -33,6 +33,16 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'audit', label: 'Audit' },
   { id: 'logs', label: 'Logs' },
 ]
+
+function tabFromHash(): Tab {
+  const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0]
+  return TABS.some((t) => t.id === raw) ? (raw as Tab) : 'overview'
+}
+
+function navigateTo(setTab: (t: Tab) => void, t: Tab) {
+  setTab(t)
+  if (window.location.hash !== `#/${t}`) window.location.hash = `#/${t}`
+}
 
 const LOG_UNITS = [
   'stockanalysis-market-data',
@@ -261,6 +271,45 @@ function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
             )}
           </button>
         )}
+        {snapshot?.global_health && (() => {
+          const gh = snapshot.global_health as GlobalHealth
+          const dataTone = gh.data_health === 'CLEAN'
+            ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
+            : gh.data_health === 'DEGRADED'
+              ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+              : 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
+          const ev = gh.event_today
+          const evLabel = ev?.stand_down ? 'STAND-DOWN'
+            : ev?.tier && ev.tier !== 'NONE'
+              ? (ev.has_tentative ? 'TENTATIVE' : `TIER-${ev.tier}`)
+              : 'NONE'
+          const evTone = ev?.stand_down
+            ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+            : ev?.tier && ev.tier !== 'NONE'
+              ? 'bg-amber-500/15 text-amber-300 ring-amber-500/30'
+              : 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
+          const opsOk = gh.auth_ok && gh.backup_ok
+          const opsLabel = opsOk ? 'OK' : (!gh.auth_ok ? 'AUTH' : 'BACKUP')
+          const evTitle = (ev?.events ?? []).map((e: any) => `${e.event_name} (${e.event_ts_ist})`).join('; ')
+          return (
+            <>
+              <button onClick={() => navigateTo(setTab, 'ops')}
+                title={`Data health ${gh.data_health}${gh.max_gap_sec !== null && gh.max_gap_sec !== undefined ? ` · max gap ${fmtNum(gh.max_gap_sec, 0)}s` : ''}`}
+                className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${dataTone}`}>
+                Data: {gh.data_health}{gh.data_health === 'DEGRADED' && gh.max_gap_sec !== null && gh.max_gap_sec !== undefined ? ` ${fmtNum(gh.max_gap_sec, 0)}s` : ''}
+              </button>
+              <button onClick={() => navigateTo(setTab, 'ops')} title={evTitle || 'No scheduled event'}
+                className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${evTone}`}>
+                Event: {evLabel}
+              </button>
+              <button onClick={() => navigateTo(setTab, 'ops')}
+                title={opsOk ? 'Auth and backup OK' : `auth_ok=${gh.auth_ok} backup_ok=${gh.backup_ok}${gh.backup_reason ? ` (${gh.backup_reason})` : ''}`}
+                className={`inline-flex items-center rounded px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${opsOk ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}`}>
+                Ops: {opsLabel}
+              </button>
+            </>
+          )
+        })()}
         <div className="flex flex-1 flex-wrap items-center gap-2 text-xs text-slate-300">
           {indices.map((idx) => (
             <span key={idx.symbol} className="flex items-center gap-1.5 rounded border border-slate-800 px-2 py-1">
@@ -282,7 +331,7 @@ function TopBar({ session, snapshot, tab, setTab, onLogout, onAuthFail }: {
       </div>
       <nav className="flex gap-1 overflow-x-auto px-3 pb-1">
         {TABS.map((t) => (
-          <button key={t.id} onClick={() => setTab(t.id)}
+          <button key={t.id} onClick={() => navigateTo(setTab, t.id)}
             className={`rounded-t px-3 py-1.5 text-sm ${tab === t.id
               ? 'bg-slate-900 text-sky-300 ring-1 ring-inset ring-slate-700'
               : 'text-slate-400 hover:bg-slate-900/60 hover:text-slate-200'}`}>
@@ -1631,6 +1680,7 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
   useEffect(() => { if (initialSymbol) setSymbol(initialSymbol) }, [initialSymbol])
   const [data, setData] = useState<Json | null>(null)
   const [intraday, setIntraday] = useState<Json | null>(null)
+  const [cockpit, setCockpit] = useState<Json | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
@@ -1655,6 +1705,12 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
     const id = window.setInterval(() => { void loadIntraday() }, 60000)
     return () => window.clearInterval(id)
   }, [loadIntraday])
+  useEffect(() => {
+    const loadCockpit = () => { fetchCockpit().then(setCockpit).catch(() => {}) }
+    void loadCockpit()
+    const id = window.setInterval(loadCockpit, 15000)
+    return () => window.clearInterval(id)
+  }, [])
 
   const snap = data?.snapshot as Json | undefined
   const strikes = (data?.strikes as Json[] | undefined) ?? []
@@ -1756,6 +1812,22 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
           {visibleStrikes.length > 0 ? <EChart option={oiOption} /> : <div className="text-sm text-slate-500">No chain data.</div>}
         </Card>
       </div>
+      {(() => {
+        const b3 = cockpit?.block3_live?.[symbol] as Json | undefined
+        const age = b3?.age_sec as number | null | undefined
+        const ageTone = age === null || age === undefined ? 'text-slate-400' : age <= 30 ? 'text-emerald-400' : age > 60 ? 'text-rose-400' : 'text-amber-300'
+        const i15 = b3?.i15_pass
+        return (
+          <Card title={`Live Block 3 · ${symbol}`} right={<span className={`text-xs ${ageTone}`}>age {fmtAge(age as number | null)}</span>}>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <KV label="PCR_FLOW div" value={fmtNum(b3?.pcr_flow_div, 3)} />
+              <KV label="OB_PRESSURE" value={fmtNum(b3?.ob_pressure_30s, 3)} />
+              <KV label="Basis %" value={fmtNum(b3?.basis_pct, 3)} />
+              <KV label="I15 liquidity" value={i15 === null || i15 === undefined ? '—' : i15 ? 'PASS' : 'FAIL'} />
+            </div>
+          </Card>
+        )
+      })()}
       <Card title={`Chain ladder (${strikes.length} strikes · ${snap?.chain_fields ?? 0} legs)`}>
         <div className="max-h-[65vh] overflow-auto">
           <table className="w-full text-sm">
@@ -1787,6 +1859,50 @@ function MarketPage({ onAuthFail, initialSymbol }: { onAuthFail: () => void; ini
   )
 }
 
+function ResearchGovernanceCard({ onAuthFail }: { onAuthFail: () => void }) {
+  const [gov, setGov] = useState<Json | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const load = useCallback(async () => {
+    try { setGov(await fetchResearchGovernance()); setErr(null) } catch (e) {
+      if (e instanceof ApiError && e.status === 401) onAuthFail()
+      setErr(e instanceof Error ? e.message : 'governance load failed')
+    }
+  }, [onAuthFail])
+  useEffect(() => {
+    void load()
+    const t = window.setInterval(() => { void load() }, 60000)
+    return () => window.clearInterval(t)
+  }, [load])
+  if (!gov) return <Card title="Research governance"><div className="text-sm text-slate-500">{err || 'Loading governance…'}</div></Card>
+  const cs = gov.clean_sessions ?? {}
+  const sa = gov.s_a ?? {}
+  const h4 = gov.h_004_sh2 ?? {}
+  const reg = gov.registry_summary ?? {}
+  const hyps = (reg.hypotheses as Json[] | undefined) ?? []
+  const fwd = Number(sa.forward_trades ?? 0)
+  return (
+    <Card title="Research governance" right={<button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800">Refresh</button>}>
+      <ErrorBanner error={err} />
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <KV label="Clean sessions" value={`${cs.clean ?? 0} / ${cs.total ?? 0}${cs.rate_pct !== null && cs.rate_pct !== undefined ? ` (${fmtNum(cs.rate_pct, 1)}%)` : ''} · target ${cs.target_sessions ?? 60}`} />
+        <KV label="S-A gates" value={`${fwd} / ${sa.kill_gate_n ?? 20} kill · ${sa.promote_gate_n ?? 30} promote`} />
+        <KV label="S-A L1 spread %" value={fmtNum(sa.avg_l1_slippage_pct_credit, 2)} />
+        <KV label="H-004 SH2" value={`${h4.forward_trades ?? 0} trades · ${fmtInr(h4.pnl_inr, 0)}`} />
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+        <Pill className={reg.eod_vrp_track === 'CLOSED' ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30' : 'bg-slate-500/15 text-slate-300 ring-slate-500/30'}>EOD VRP: {String(reg.eod_vrp_track ?? '—')}</Pill>
+        <span className="text-slate-500">trials: {String(reg.total_trials ?? 0)}</span>
+        {hyps.map((h: Json, i: number) => (
+          <span key={i} className="rounded border border-slate-800 px-2 py-0.5 text-slate-300" title={String(h.title ?? '')}>
+            {String(h.id).split(' ')[0]} <span className="text-slate-500">{String(h.status ?? '—')}</span>
+            {h.dsr !== null && h.dsr !== undefined ? ` · DSR ${fmtNum(h.dsr, 2)}` : ''}
+          </span>
+        ))}
+      </div>
+    </Card>
+  )
+}
+
 function ResearchPage({ onAuthFail }: { onAuthFail: () => void }) {
   const [shadow, setShadow] = useState<Json | null>(null)
   const [lab, setLab] = useState<Json | null>(null)
@@ -1815,6 +1931,7 @@ function ResearchPage({ onAuthFail }: { onAuthFail: () => void }) {
 
   return (
     <div className="space-y-4">
+      <ResearchGovernanceCard onAuthFail={onAuthFail} />
       <Card title="Shadow ledger — BANKNIFTY S-A (frozen rule)"
         right={<button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800">Refresh</button>}>
         <ErrorBanner error={error} />
@@ -3141,25 +3258,32 @@ function RiskPage({ snapshot }: { snapshot: Json | null }) {
   if (!o) return <div className="text-sm text-slate-400">Loading risk…</div>
   const account = o.account ?? {}
   const positions: Json[] = o.positions ?? []
+  const limits = (o.risk_limits as Json | undefined) ?? {}
   const capital = Number(account.capital || 0)
-  const rUnit = capital * 0.01
+  const riskUnitPct = Number(limits.risk_unit_pct ?? 0.01)
+  const maxOpenR = Number(limits.max_open_r ?? 5)
+  const maxPositions = Number(limits.max_positions ?? 6)
+  const maxPerIndex = Number(limits.max_per_index ?? 2)
+  const dailyStopNewR = Number(limits.daily_stop_new_entries_r ?? -2)
+  const dailyFlattenR = Number(limits.daily_flatten_r ?? -3)
+  const rUnit = capital * riskUnitPct
   const openR = Number(account.open_r_used || 0)
   const dailyPnl = Number(account.daily_realized_pnl ?? 0)
-  const dailyLimit = -0.03 * capital
-  const rPct = Math.min(100, Math.max(0, (openR / 5) * 100))
+  const dailyLimit = dailyFlattenR * rUnit
+  const rPct = maxOpenR > 0 ? Math.min(100, Math.max(0, (openR / maxOpenR) * 100)) : 0
   const dayPct = dailyLimit < 0 ? Math.min(100, Math.max(0, (dailyPnl / dailyLimit) * 100)) : 0
   return (
     <div className="space-y-4">
       <Card title="Exposure vs risk budget (design reference limits)">
         <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
           <KV label="Risk unit (1R)" value={fmtInr(rUnit)} />
-          <KV label="Open R at risk" value={`${fmtNum(openR, 2)} / 5 R`} />
+          <KV label="Open R at risk" value={`${fmtNum(openR, 2)} / ${fmtNum(maxOpenR, 2)} R`} />
           <KV label="Open positions" value={positions.length} />
           <KV label="Day P&L" value={fmtInr(dailyPnl, 2)} />
         </div>
         <div className="mt-3 space-y-2">
           <div>
-            <div className="mb-1 flex justify-between text-[11px] text-slate-400"><span>Open max loss (budget 5R)</span><span>{fmtNum(openR, 2)}R</span></div>
+            <div className="mb-1 flex justify-between text-[11px] text-slate-400"><span>Open max loss (budget {fmtNum(maxOpenR, 2)}R)</span><span>{fmtNum(openR, 2)}R</span></div>
             <div className="h-2 w-full rounded bg-slate-800"><div className="h-2 rounded bg-sky-500" style={{ width: `${rPct}%` }} /></div>
           </div>
           <div>
@@ -3167,7 +3291,7 @@ function RiskPage({ snapshot }: { snapshot: Json | null }) {
             <div className="h-2 w-full rounded bg-slate-800"><div className="h-2 rounded bg-amber-500" style={{ width: `${dayPct}%` }} /></div>
           </div>
         </div>
-        <div className="mt-2 text-[11px] text-slate-500">Reference limits: 1R per trade (max loss), 5R open max loss, −2R stop new entries / −3R flatten, ≤6 positions and ≤2 per index. Portfolio Greek/scenario/ES enforcement arrives with Phase 5; values above are current exposure.</div>
+        <div className="mt-2 text-[11px] text-slate-500">Configured limits: 1R = {fmtNum(riskUnitPct * 100, 2)}% capital; max open loss {fmtNum(maxOpenR, 2)}R; daily stop new entries {fmtNum(dailyStopNewR, 2)}R / flatten {fmtNum(dailyFlattenR, 2)}R; ≤{maxPositions} positions and ≤{maxPerIndex} per index. Values above are current exposure.</div>
       </Card>
       <Card title={`Open position risk (${positions.length})`}>
         {positions.length === 0 ? <div className="text-sm text-slate-500">No open positions.</div> : (
@@ -3195,6 +3319,58 @@ function RiskPage({ snapshot }: { snapshot: Json | null }) {
   )
 }
 
+function OpsHealthCard({ onAuthFail }: { onAuthFail: () => void }) {
+  const [health, setHealth] = useState<Json | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const load = useCallback(async () => {
+    try { setHealth(await fetchOpsHealth()); setErr(null) } catch (e) {
+      if (e instanceof ApiError && e.status === 401) onAuthFail()
+      setErr(e instanceof Error ? e.message : 'ops health load failed')
+    }
+  }, [onAuthFail])
+  useEffect(() => {
+    void load()
+    const t = window.setInterval(() => { void load() }, 30000)
+    return () => window.clearInterval(t)
+  }, [load])
+  if (!health) return <Card title="Capture, backups & host"><div className="text-sm text-slate-500">{err || 'Loading ops health…'}</div></Card>
+  const cap = health.capture_today ?? {}
+  const bk = health.backups ?? {}
+  const host = health.host ?? {}
+  const capTone = cap.status === 'CLEAN' ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30'
+    : cap.status === 'DEGRADED' ? 'bg-rose-500/15 text-rose-300 ring-rose-500/30'
+      : 'bg-slate-500/15 text-slate-300 ring-slate-500/30'
+  return (
+    <Card title="Capture, backups & host" right={<button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800">Refresh</button>}>
+      <ErrorBanner error={err} />
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <div>
+          <div className="text-[10px] uppercase tracking-wide text-slate-500">Capture today</div>
+          <Pill className={capTone}>{String(cap.status ?? 'UNKNOWN')}</Pill>
+          <div className="mt-1 text-xs text-slate-400">completeness {fmtNum(cap.completeness_pct, 1)}% · gap {fmtNum(cap.max_gap_sec, 0)}s</div>
+        </div>
+        <div>
+          <div className="text-[10px] uppercase tracking-wide text-slate-500">Backups</div>
+          <Pill className={bk.last_push_ok ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-500/30' : 'bg-rose-500/15 text-rose-300 ring-rose-500/30'}>
+            {bk.target_configured ? (bk.last_push_ok ? 'PUSH OK' : 'PUSH FAIL') : 'TARGET UNSET'}
+          </Pill>
+          <div className="mt-1 text-xs text-slate-400">push {fmtIst(bk.last_push_ts)} · drill {bk.last_restore_drill_ok ? 'OK' : '—'} {fmtIst(bk.last_restore_drill_ts)}</div>
+        </div>
+        <div>
+          <div className="text-[10px] uppercase tracking-wide text-slate-500">Host CPU / Mem / Disk</div>
+          <div className="font-mono text-sm text-slate-200">{fmtNum(host.cpu_pct, 1)}% / {fmtNum(host.mem_pct, 1)}% / {fmtNum(host.disk_pct, 1)}%</div>
+        </div>
+        <div>
+          <div className="text-[10px] uppercase tracking-wide text-slate-500">Power</div>
+          <div className="font-mono text-sm text-slate-200">
+            AC {host.ac_online === null || host.ac_online === undefined ? '—' : host.ac_online ? 'ONLINE' : 'OFFLINE'} · battery {fmtNum(host.battery_pct, 0)}%
+          </div>
+        </div>
+      </div>
+    </Card>
+  )
+}
+
 function OpsPage({ snapshot, onAuthFail }: { snapshot: Json | null; onAuthFail: () => void }) {
   const [ops, setOps] = useState<Json | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -3217,6 +3393,7 @@ function OpsPage({ snapshot, onAuthFail }: { snapshot: Json | null; onAuthFail: 
   const shadow = ops?.shadow as Json | undefined
   return (
     <div className="space-y-4">
+      <OpsHealthCard onAuthFail={onAuthFail} />
       <ErrorBanner error={error} />
       <Card title="Research timers" right={<button onClick={() => void load()} className="rounded border border-slate-700 px-2 py-1 text-xs hover:bg-slate-800">Refresh</button>}>
         {timersError && <div className="mb-2 text-xs text-amber-300">timer read error: {String(timersError)}</div>}
@@ -3832,7 +4009,16 @@ function DailyPage({ onAuthFail }: { onAuthFail: () => void }) {
 export default function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [checking, setChecking] = useState(true)
-  const [tab, setTab] = useState<Tab>('overview')
+  const [tab, setTabState] = useState<Tab>(() => tabFromHash())
+  const setTab = useCallback((t: Tab) => {
+    setTabState(t)
+    if (window.location.hash !== `#/${t}`) window.location.hash = `#/${t}`
+  }, [])
+  useEffect(() => {
+    const onHash = () => setTabState(tabFromHash())
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
   const [marketSymbol, setMarketSymbol] = useState('NIFTY')
   const [toast, setToast] = useState<Json | null>(null)
   const [toastPaused, setToastPaused] = useState(false)

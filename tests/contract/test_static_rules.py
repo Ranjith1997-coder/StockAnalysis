@@ -34,6 +34,7 @@ OTHER_DATA_FAMILIES = (
     "data:gex_state:",
     "data:cycle_ready",
     "data:cycle_stream",
+    "data:preopen_gap",
 )
 KNOWN_DATA_FAMILIES = DATA_KEY_PREFIXES + OTHER_DATA_FAMILIES
 
