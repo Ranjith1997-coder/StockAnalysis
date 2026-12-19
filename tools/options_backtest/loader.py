@@ -22,13 +22,17 @@ from services.market_data.chain_recorder import (
 
 # Columns added after capture went live (Block 2 vol context). Older days must
 # still load; they simply lack those values.
+OPTIONAL_CAPTURE_META_COLUMNS = ("session_phase", "segment", "capture_window")
 OPTIONAL_CONTEXT_COLUMNS = (
     "atm_iv_percentile", "atm_iv_near", "atm_iv_next", "next_expiry", "term_slope",
+    *OPTIONAL_CAPTURE_META_COLUMNS,
 )
 REQUIRED_CONTEXT_COLUMNS = [c for c in CONTEXT_COLUMNS if c not in OPTIONAL_CONTEXT_COLUMNS]
 # Quote metadata added in Phase 0 PR5; older captures lack these columns.
-OPTIONAL_CHAIN_COLUMNS = ("bid_qty1", "ask_qty1", "last_trade_ts", "recv_ts")
+OPTIONAL_CHAIN_COLUMNS = ("bid_qty1", "ask_qty1", "last_trade_ts", "recv_ts", *OPTIONAL_CAPTURE_META_COLUMNS)
 REQUIRED_CHAIN_COLUMNS = [c for c in CHAIN_COLUMNS if c not in OPTIONAL_CHAIN_COLUMNS]
+OPTIONAL_FUTURES_COLUMNS = OPTIONAL_CAPTURE_META_COLUMNS
+REQUIRED_FUTURES_COLUMNS = [c for c in FUTURES_COLUMNS if c not in OPTIONAL_FUTURES_COLUMNS]
 
 
 class MissingCaptureError(RuntimeError):
@@ -48,8 +52,14 @@ class DayData:
     def snapshot_ids(self) -> list[str]:
         return list(dict.fromkeys(self.chain["snapshot_id"].tolist()))
 
-    def snapshots(self) -> list["Snapshot"]:
-        ctx_by_id = {row["snapshot_id"]: row for _, row in self.context.iterrows()}
+    def snapshots(self, include_cas: bool = False) -> list["Snapshot"]:
+        ctx_by_id = {}
+        for _, row in self.context.iterrows():
+            ctx = dict(row)
+            ctx["capture_window"] = str(ctx.get("capture_window") or "cts").strip() or "cts"
+            if not include_cas and ctx["capture_window"] != "cts":
+                continue
+            ctx_by_id[row["snapshot_id"]] = row
         out: list[Snapshot] = []
         for snapshot_id, frame in self.chain.groupby("snapshot_id", sort=False):
             ctx = ctx_by_id.get(snapshot_id)
@@ -85,7 +95,8 @@ class Snapshot:
 
 
 def _read_parquet_tree(folder: Path, required: list[str], label: str,
-                        optional: tuple[str, ...] = ()) -> pd.DataFrame:
+                        optional: tuple[str, ...] = (), *,
+                        segment_default: str = "") -> pd.DataFrame:
     files = sorted(folder.rglob("*.parquet"))
     if not files:
         raise MissingCaptureError(f"no {label} parquet under {folder}")
@@ -98,6 +109,12 @@ def _read_parquet_tree(folder: Path, required: list[str], label: str,
     for column in optional:
         if column not in frame.columns:
             frame[column] = None
+    if "capture_window" in frame.columns:
+        frame["capture_window"] = frame["capture_window"].fillna("cts").replace("", "cts")
+    if "session_phase" in frame.columns:
+        frame["session_phase"] = frame["session_phase"].fillna("LEGACY_CTS").replace("", "LEGACY_CTS")
+    if "segment" in frame.columns and segment_default:
+        frame["segment"] = frame["segment"].fillna(segment_default).replace("", segment_default)
     return frame
 
 
@@ -105,17 +122,18 @@ def load_day(root: Path | str, date: str, symbol: str) -> DayData:
     root = Path(root)
     chain = _read_parquet_tree(
         root / "chain" / symbol / date, REQUIRED_CHAIN_COLUMNS, "chain",
-        optional=OPTIONAL_CHAIN_COLUMNS,
+        optional=OPTIONAL_CHAIN_COLUMNS, segment_default="index_opt",
     )
     context = _read_parquet_tree(
         root / "context" / symbol / date,
         REQUIRED_CONTEXT_COLUMNS,
         "context",
-        optional=OPTIONAL_CONTEXT_COLUMNS,
+        optional=OPTIONAL_CONTEXT_COLUMNS, segment_default="index_opt",
     )
     futures_path = root / "futures" / symbol / date
     if futures_path.exists():
-        futures = _read_parquet_tree(futures_path, FUTURES_COLUMNS, "futures")
+        futures = _read_parquet_tree(futures_path, REQUIRED_FUTURES_COLUMNS, "futures",
+                                     optional=OPTIONAL_FUTURES_COLUMNS, segment_default="index_fut")
     else:
         futures = pd.DataFrame(columns=FUTURES_COLUMNS)
     return DayData(root=root, date=date, symbol=symbol, chain=chain,

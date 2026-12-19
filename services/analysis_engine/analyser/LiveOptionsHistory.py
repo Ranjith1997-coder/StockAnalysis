@@ -13,6 +13,27 @@ instead of just the last few ticks.
 import time
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime, time as dtime
+from zoneinfo import ZoneInfo
+
+from lib.market.session import cas_capture_extended, cas_session_enabled, get_schedule
+
+IST = ZoneInfo("Asia/Kolkata")
+BASE_MAX_SNAPSHOTS = 375
+CAS_EXTENDED_MAX_SNAPSHOTS = 390
+
+
+def effective_max_snapshots(expiry=None, now: datetime | None = None) -> int:
+    if not (cas_session_enabled() and cas_capture_extended()):
+        return BASE_MAX_SNAPSHOTS
+    now_dt = now or datetime.now(IST)
+    sched = get_schedule(now_dt, expiry=expiry)
+    if sched.regime != "CAS_2026_12_07":
+        return BASE_MAX_SNAPSHOTS
+    if expiry is not None and sched.contract_close is not None and sched.fno_close is not None:
+        if sched.contract_close <= dtime(15, 30) and sched.fno_close > dtime(15, 30):
+            return BASE_MAX_SNAPSHOTS
+    return CAS_EXTENDED_MAX_SNAPSHOTS
 
 
 @dataclass
@@ -47,9 +68,11 @@ class LiveOptionsHistory:
     MAX_SNAPSHOTS    = 375   # 375 min = full trading day (9:15 – 15:30 IST)
     SAMPLE_INTERVAL  = 60    # seconds between samples
 
-    def __init__(self, symbol: str):
+    def __init__(self, symbol: str, expiry=None, now: datetime | None = None,
+                 max_snapshots: int | None = None):
         self.symbol = symbol
-        self._buf: deque[OptionsSnapshot] = deque(maxlen=self.MAX_SNAPSHOTS)
+        self.max_snapshots = int(max_snapshots or effective_max_snapshots(expiry=expiry, now=now))
+        self._buf: deque[OptionsSnapshot] = deque(maxlen=self.max_snapshots)
         self._last_ts: float = 0.0
 
     # ── recording ────────────────────────────────────────────────────────────

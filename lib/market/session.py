@@ -335,7 +335,7 @@ def get_schedule(
     phase = _phase_for(local.time(), cas=in_cas_regime, cash_end=cash_end, fno_close=fno_close)
     regime = "CAS_2026_12_07" if in_cas_regime else "PRE_CAS_2026_12_07"
     expected = BASE_EXPECTED_SNAPSHOTS_PER_SYMBOL
-    if in_cas_regime and capture_ext:
+    if in_cas_regime and capture_ext and not (exp_date is not None and exp_date == day):
         expected += CAS_EXTENDED_SNAPSHOTS_PER_SYMBOL
     return SessionSchedule(
         trade_date=day_iso, phase=phase, is_trading_day=True,

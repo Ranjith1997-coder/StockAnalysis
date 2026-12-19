@@ -68,6 +68,8 @@ def test_cas_expiry_vs_nonexpiring_contract_close(cas_on):
     assert next_exp.is_expiry_day is False
     assert next_exp.contract_close == dtime(15, 45)
     assert next_exp.phase is SessionPhase.OPEN
+    assert expiring.expected_chain_snapshots == BASE_EXPECTED_SNAPSHOTS_PER_SYMBOL
+    assert next_exp.expected_chain_snapshots == BASE_EXPECTED_SNAPSHOTS_PER_SYMBOL
 
 
 def test_cas_capture_extended_flag_changes_expected_snapshots(cas_on, monkeypatch):
@@ -76,6 +78,10 @@ def test_cas_capture_extended_flag_changes_expected_snapshots(cas_on, monkeypatc
     monkeypatch.setenv("CAS_CAPTURE_EXTENDED", "true")
     ext = get_schedule(_dt(10, 0), trading_day=True)
     assert ext.expected_chain_snapshots == BASE_EXPECTED_SNAPSHOTS_PER_SYMBOL + 30
+    exp = get_schedule(_dt(10, 0, 22), expiry="2026-12-22", trading_day=True)
+    assert exp.expected_chain_snapshots == BASE_EXPECTED_SNAPSHOTS_PER_SYMBOL
+    nxt = get_schedule(_dt(10, 0, 22), expiry="2026-12-29", trading_day=True)
+    assert nxt.expected_chain_snapshots == BASE_EXPECTED_SNAPSHOTS_PER_SYMBOL + 30
 
 
 def test_legacy_flag_off_and_pre_effective_date(monkeypatch):

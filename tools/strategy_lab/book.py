@@ -53,8 +53,9 @@ class DayBook:
     quotes: list[dict[tuple[float, str], Quote]]
 
     @classmethod
-    def from_day(cls, day: DayData, lot_size: int | None = None) -> "DayBook":
-        snapshots: list[Snapshot] = day.snapshots()
+    def from_day(cls, day: DayData, lot_size: int | None = None,
+                 include_cas: bool = False) -> "DayBook":
+        snapshots: list[Snapshot] = day.snapshots(include_cas=include_cas)
         times: list[datetime] = []
         spots: list[float] = []
         straddles: list[float] = []

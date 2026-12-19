@@ -34,6 +34,14 @@ import pandas as pd
 import common.constants as constant
 from common.market_calendar import is_trading_day
 from lib.logging_util import get_logger
+from lib.market.session import (
+    CAS_EXTENDED_SNAPSHOTS_PER_SYMBOL,
+    BASE_EXPECTED_SNAPSHOTS_PER_SYMBOL,
+    SessionPhase,
+    cas_capture_extended,
+    cas_session_enabled,
+    get_schedule,
+)
 
 logger = get_logger("market-data")
 
@@ -98,6 +106,7 @@ CHAIN_COLUMNS = [
     "oi", "open_oi", "prev_oi", "has_oi", "volume",
     "iv", "iv_src", "delta", "gamma", "theta", "vega", "iv_change",
     "spot", "is_core",
+    "session_phase", "segment", "capture_window",
 ] + _depth_columns()
 
 CONTEXT_COLUMNS = [
@@ -107,13 +116,15 @@ CONTEXT_COLUMNS = [
     # Volatility context read from data:sensibull (nullable: older days and
     # runs without the hash keep them empty).
     "atm_iv_percentile", "atm_iv_near", "atm_iv_next", "next_expiry", "term_slope",
+    "session_phase", "segment", "capture_window",
 ]
 
 FUTURES_COLUMNS = [
     "ts", "symbol", "expiry_key", "ltp", "oi", "volume", "change",
+    "session_phase", "segment", "capture_window",
 ] + _depth_columns()
 
-INDEX_COLUMNS = ["ts", "symbol", "ltp"]
+INDEX_COLUMNS = ["ts", "symbol", "ltp", "session_phase", "segment", "capture_window"]
 
 
 class ChainRecorder:
@@ -136,6 +147,8 @@ class ChainRecorder:
         self._snapshot_seq = 0
         self.files_written = 0
         self.snapshots_taken = 0
+        self._cas_snapshots_taken = 0
+        self._cas_ticks_observed = 0
         self._manifest_rows: dict[str, int] = defaultdict(int)
 
     # ── lifecycle ────────────────────────────────────────────────────────
@@ -171,28 +184,42 @@ class ChainRecorder:
             except Exception:
                 logger.exception("[capture] retention prune failed")
 
-    def _in_session(self, now: datetime) -> bool:
+    def _capture_window(self, now: datetime) -> str | None:
         self._refresh_session(now)
         if not self._session_is_trading:
-            return False
+            return None
         hm = (now.hour, now.minute)
-        return SESSION_START <= hm <= SESSION_END
+        if SESSION_START <= hm <= SESSION_END:
+            return "cts"
+        if not (cas_session_enabled() and cas_capture_extended()):
+            return None
+        sched = get_schedule(now, trading_day=True)
+        if sched.phase in (SessionPhase.CAS_REFERENCE, SessionPhase.CAS_ENTRY,
+                           SessionPhase.CAS_MATCH):
+            return "cas"
+        if sched.phase is SessionPhase.FNO_EXTENDED:
+            return "fno_ext"
+        return None
+
+    def _in_session(self, now: datetime) -> bool:
+        return self._capture_window(now) is not None
 
     def _loop(self) -> None:
         next_chain = next_fut = next_idx = next_flush = 0.0
         while self._running:
             try:
                 now_dt = datetime.now()
-                if self._in_session(now_dt):
+                window = self._capture_window(now_dt)
+                if window is not None:
                     now = time.time()
                     if now >= next_fut:
-                        self._capture_futures(now_dt)
+                        self._capture_futures(now_dt, window)
                         next_fut = now + FUTURES_INTERVAL
                     if now >= next_chain:
-                        self._capture_chain(now_dt)
+                        self._capture_chain(now_dt, window)
                         next_chain = now + CHAIN_INTERVAL
                     if now >= next_idx:
-                        self._capture_index(now_dt)
+                        self._capture_index(now_dt, window)
                         next_idx = now + INDEX_INTERVAL
                     if now >= next_flush:
                         self._flush_all()
@@ -210,9 +237,10 @@ class ChainRecorder:
         self._snapshot_seq += 1
         return f"{int(time.time())}-{self._snapshot_seq}"
 
-    def _capture_chain(self, now: datetime) -> None:
+    def _capture_chain(self, now: datetime, window: str = "cts") -> None:
         snap_id = self._next_snapshot_id()
         ts_iso = now.isoformat(timespec="seconds")
+        today_iso = now.date().isoformat()
         for symbol, obj in self._objs.items():
             if symbol not in constant.LIVE_OPTIONS_INDICES:
                 continue
@@ -224,6 +252,11 @@ class ChainRecorder:
             spot = _f(ts._zerodha_data.get("last_price"))
             expiry = str(agg.get("expiry") or "")[:10]
             dte = _dte(expiry, now.date()) if expiry else None
+            sched = get_schedule(now, symbol=symbol, expiry=expiry or None, trading_day=True)
+            tags = {"session_phase": sched.phase.value, "segment": "index_opt",
+                    "capture_window": window}
+            expiring_chain = bool(expiry and expiry == today_iso)
+            write_chain = not (window != "cts" and expiring_chain)
 
             self._ctx.setdefault(symbol, []).append({
                 "snapshot_id": snap_id, "ts": ts_iso, "symbol": symbol,
@@ -239,9 +272,13 @@ class ChainRecorder:
                 "max_pain_strike": _f(agg.get("max_pain_strike")),
                 "expiry": expiry, "dte": dte, "option_tick_count": opt_ticks,
                 **self._vol_context(symbol),
+                **tags,
             })
 
+            rows_before = len(self._chain.get(symbol, []))
             for strike, sides in legs.items():
+                if not write_chain:
+                    break
                 for side in ("CE", "PE"):
                     tick = sides.get(side)
                     if not tick:
@@ -269,13 +306,18 @@ class ChainRecorder:
                         "theta": _f(tick.get("theta")), "vega": _f(tick.get("vega")),
                         "iv_change": _f(tick.get("iv_change")),
                         "spot": spot, "is_core": False,
+                        **tags,
                     }
                     if spot and row["strike"]:
                         row["is_core"] = abs(row["strike"] - spot) / spot <= CORE_PCT
                     if row["is_core"]:
                         _flatten_depth(row, tick.get("depth"))
                     self._chain.setdefault(symbol, []).append(row)
-            self.snapshots_taken += 1
+            if window == "cts":
+                self.snapshots_taken += 1
+            else:
+                self._cas_snapshots_taken += 1
+                self._cas_ticks_observed += len(self._chain.get(symbol, [])) - rows_before
 
     def _vol_context(self, symbol: str) -> dict:
         """ATM IV by expiry and its percentile, from data:sensibull.
@@ -323,33 +365,51 @@ class ChainRecorder:
             logger.debug("[capture] vol context unavailable for %s: %s", symbol, exc)
             return empty
 
-    def _capture_futures(self, now: datetime) -> None:
+    def _capture_futures(self, now: datetime, window: str = "cts") -> None:
         ts_iso = now.isoformat(timespec="seconds")
+        today_iso = now.date().isoformat()
         for symbol, obj in self._objs.items():
             if symbol not in constant.LIVE_OPTIONS_INDICES:
                 continue
             ts = obj._tick_store
             with ts._lock:
                 live = {k: dict(v) for k, v in ts.futures_live.items()}
+                try:
+                    chain_expiry = str(ts.options_aggregate.get("expiry") or "")[:10]
+                except Exception:
+                    chain_expiry = ""
+            sched = get_schedule(now, symbol=symbol, expiry=chain_expiry or None, trading_day=True)
+            tags = {"session_phase": sched.phase.value, "segment": "index_fut",
+                    "capture_window": window}
             for expiry_key, ft in live.items():
                 if not ft:
                     continue
+                if window != "cts":
+                    key_date = str(expiry_key)[:10]
+                    if key_date == today_iso or (str(expiry_key) == "current" and chain_expiry == today_iso):
+                        continue
                 row = {
                     "ts": ts_iso, "symbol": symbol, "expiry_key": expiry_key,
                     "ltp": _f(ft.get("ltp")), "oi": _i(ft.get("oi")),
                     "volume": _i(ft.get("volume")), "change": _f(ft.get("change")),
+                    **tags,
                 }
                 _flatten_depth(row, ft.get("depth"))
                 self._fut.setdefault(symbol, []).append(row)
 
-    def _capture_index(self, now: datetime) -> None:
+    def _capture_index(self, now: datetime, window: str = "cts") -> None:
         ts_iso = now.isoformat(timespec="seconds")
+        sched = get_schedule(now, trading_day=True)
         for symbol, obj in self._objs.items():
             if symbol not in constant.LIVE_OPTIONS_INDICES and symbol not in EXTRA_SYMBOLS:
                 continue
             ltp = self._spot_of(symbol)
             if ltp:
-                self._idx.append({"ts": ts_iso, "symbol": symbol, "ltp": ltp})
+                self._idx.append({
+                    "ts": ts_iso, "symbol": symbol, "ltp": ltp,
+                    "session_phase": sched.phase.value, "segment": "spot",
+                    "capture_window": window,
+                })
 
     def _spot_of(self, symbol: str):
         obj = self._objs.get(symbol)
@@ -381,11 +441,19 @@ class ChainRecorder:
         if self._manifest_rows:
             self._write_manifest()
 
-    def _expected_chain_snapshots(self) -> int:
-        minutes = (SESSION_END[0] * 60 + SESSION_END[1]) - (SESSION_START[0] * 60 + SESSION_START[1])
-        per_symbol = minutes * 60 // CHAIN_INTERVAL
+    def _expected_counts(self, when: datetime | None = None) -> tuple[int, int]:
         live = sum(1 for s in self._objs if s in constant.LIVE_OPTIONS_INDICES)
-        return per_symbol * live
+        now = when or datetime.now()
+        sched = get_schedule(now, trading_day=True)
+        ext = CAS_EXTENDED_SNAPSHOTS_PER_SYMBOL if (
+            cas_session_enabled() and cas_capture_extended()
+            and sched.regime == "CAS_2026_12_07"
+        ) else 0
+        return BASE_EXPECTED_SNAPSHOTS_PER_SYMBOL * live, ext * live
+
+    def _expected_chain_snapshots(self) -> int:
+        base_total, ext_total = self._expected_counts()
+        return base_total + ext_total
 
     def _write_manifest(self) -> None:
         """Per-day capture quality: row counts and snapshot coverage."""
@@ -394,12 +462,18 @@ class ChainRecorder:
         try:
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / "manifest.json"
+            base_total, ext_total = self._expected_counts()
+            live = sum(1 for s in self._objs if s in constant.LIVE_OPTIONS_INDICES)
             payload = {
                 "date": today,
                 "files": self.files_written,
                 "rows": dict(self._manifest_rows),
                 "snapshots_taken": self.snapshots_taken,
-                "expected_chain_snapshots": self._expected_chain_snapshots(),
+                "expected_snapshots_base": BASE_EXPECTED_SNAPSHOTS_PER_SYMBOL,
+                "expected_snapshots_ext": (ext_total // live) if live else 0,
+                "expected_chain_snapshots": base_total + ext_total,
+                "cas_snapshots_taken": self._cas_snapshots_taken,
+                "cas_ticks_observed": self._cas_ticks_observed,
                 "updated_at": datetime.now().isoformat(timespec="seconds"),
             }
             tmp = path.with_suffix(".json.tmp")
